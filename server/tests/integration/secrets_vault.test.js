@@ -64,7 +64,7 @@ describe('Secrets Vault Endpoints (Integration Tests)', () => {
       .set('Authorization', `Bearer ${userToken}`)
       .send({
         key: 'GEMINI_API_KEY',
-        value: 'AIzaSy_fake_gemini_token_abcdef12345678',
+        value: 'test_fake_gemini_token_abcdef12345678',
       });
 
     const res = await request(app)
@@ -74,7 +74,7 @@ describe('Secrets Vault Endpoints (Integration Tests)', () => {
     expect(res.status).toBe(200);
     expect(res.body.secrets.length).toBe(1);
     expect(res.body.secrets[0].key).toBe('GEMINI_API_KEY');
-    expect(res.body.secrets[0].maskedPreview).toBe('AIza••••5678');
+    expect(res.body.secrets[0].maskedPreview).toBe('test••••5678');
     expect(res.body.secrets[0]).not.toHaveProperty('encryptedValue');
     expect(res.body.secrets[0]).not.toHaveProperty('iv');
     expect(res.body.secrets[0]).not.toHaveProperty('authTag');

@@ -53,8 +53,8 @@ describe('AES-256-GCM Vault Service (Unit Tests)', () => {
   });
 
   test('generateMaskedPreview should mask strings longer than 8 characters properly', () => {
-    const preview = vaultService.generateMaskedPreview('AIzaSy123456789DemoKey');
-    expect(preview).toBe('AIza••••oKey');
+    const preview = vaultService.generateMaskedPreview('testKey123456789DemoKey');
+    expect(preview).toBe('test••••oKey');
   });
 
   test('generateMaskedPreview should fully mask short strings', () => {

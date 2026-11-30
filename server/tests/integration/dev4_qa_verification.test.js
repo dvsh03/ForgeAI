@@ -59,7 +59,7 @@ describe('Dev 4 QA: Seed Workspace & Governance Controls Verification', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({
         key: 'GEMINI_API_KEY',
-        value: 'AIzaSyA_sample_live_gemini_api_key_for_qa_testing_1234',
+        value: 'test_sample_live_gemini_api_key_for_qa_testing_1234',
       });
 
     expect(saveRes.status).toBe(201);
@@ -73,7 +73,7 @@ describe('Dev 4 QA: Seed Workspace & Governance Controls Verification', () => {
     expect(listRes.status).toBe(200);
     const geminiSecret = listRes.body.secrets.find((s) => s.key === 'GEMINI_API_KEY');
     expect(geminiSecret).toBeDefined();
-    expect(geminiSecret.maskedPreview).toMatch(/^AIza•+.*1234$/);
+    expect(geminiSecret.maskedPreview).toMatch(/^test•+.*1234$/);
   });
 
   test('3. Test Agent Config Edit + Revision Rollback', async () => {
