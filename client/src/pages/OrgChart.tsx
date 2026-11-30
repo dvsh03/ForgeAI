@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Edit3, Pause, Play, Plus, RotateCw } from 'lucide-react';
+import { Edit3, Pause, Play, Plus, RotateCw, Terminal } from 'lucide-react';
 import type { Agent, AgentAdapterType, AgentRole } from '../types/models';
 import { apiGet, apiPost } from '../lib/api';
 import AgentDrawer from '../components/AgentDrawer';
 import AnimatedDialog from '../components/AnimatedDialog';
+import RunConsole from '../components/RunConsole';
 
 export default function OrgChart({ companyId }: { companyId: string }) {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -13,6 +14,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
   const [hiring, setHiring] = useState(false);
   const [hireError, setHireError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [hireForm, setHireForm] = useState({
     name: '',
     title: '',
@@ -33,8 +35,11 @@ export default function OrgChart({ companyId }: { companyId: string }) {
     setActionMessage('');
     try {
       if (action === 'invoke') {
-        await apiPost(`/api/agents/${agent._id}/invoke`);
-        setActionMessage(`Heartbeat queued for ${agent.name}.`);
+        const response = await apiPost<{ runId?: string; message?: string }>(`/api/agents/${agent._id}/invoke`);
+        setActionMessage(`Heartbeat triggered for ${agent.name}.`);
+        if (response.runId) {
+          setActiveRunId(response.runId);
+        }
         return;
       }
       const response = await apiPost<{ agent: Agent }>(`/api/agents/${agent._id}/${action}`);
@@ -84,7 +89,21 @@ export default function OrgChart({ companyId }: { companyId: string }) {
           <Plus className="h-3.5 w-3.5" />Hire Agent
         </button>
       </header>
-      {actionMessage && <p role="status" className="mb-4 rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">{actionMessage}</p>}
+      {actionMessage && (
+        <div className="mb-4 flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">
+          <span>{actionMessage}</span>
+          {activeRunId && (
+            <button
+              type="button"
+              onClick={() => setActiveRunId(activeRunId)}
+              className="inline-flex items-center gap-1.5 rounded border border-violet-500/40 bg-violet-900/40 px-2.5 py-1 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-800/60"
+            >
+              <Terminal className="h-3 w-3 text-violet-400" />
+              Watch Live Console
+            </button>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div className="flex h-64 items-center justify-center text-sm text-zinc-500">Loading organizational structure...</div>
@@ -155,6 +174,13 @@ export default function OrgChart({ companyId }: { companyId: string }) {
             </div>
           </form>
         </AnimatedDialog>
+      )}
+
+      {activeRunId && (
+        <RunConsole
+          runId={activeRunId}
+          onClose={() => setActiveRunId(null)}
+        />
       )}
     </div>
   );
