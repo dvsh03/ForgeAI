@@ -6,6 +6,7 @@ const Company = require('../models/Company');
 const Goal = require('../models/Goal');
 const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
+const { enqueueWakeup } = require('../services/wakeupQueue');
 
 const router = express.Router();
 
@@ -122,6 +123,24 @@ router.post('/:approvalId/decide', async (req, res) => {
     req.approval.decidedByUserId = req.user._id;
     req.approval.decidedAt = new Date();
     await req.approval.save();
+
+    if (req.approval.agentId) {
+      try {
+        await enqueueWakeup({
+          companyId: req.approval.companyId,
+          agentId: req.approval.agentId,
+          triggerType: 'approval_resolved',
+          payload: {
+            approvalId: req.approval._id,
+            approvalType: req.approval.type,
+            decision,
+            decisionNote: req.approval.decisionNote,
+          },
+        });
+      } catch (wakeErr) {
+        // non-blocking
+      }
+    }
 
     await recordActivity({
       companyId: req.approval.companyId,

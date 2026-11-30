@@ -13,8 +13,10 @@ export default function OrgChart({ companyId }: { companyId: string }) {
   const [hireOpen, setHireOpen] = useState(false);
   const [hiring, setHiring] = useState(false);
   const [hireError, setHireError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [lastRunId, setLastRunId] = useState<string | null>(null);
   const [hireForm, setHireForm] = useState({
     name: '',
     title: '',
@@ -26,8 +28,14 @@ export default function OrgChart({ companyId }: { companyId: string }) {
   });
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError('');
     apiGet<{ agents: Agent[] }>(`/api/companies/${companyId}/agents`)
-      .then((response) => setAgents(response.agents))
+      .then((response) => setAgents(response.agents || []))
+      .catch((error) => {
+        setAgents([]);
+        setLoadError(error instanceof Error ? error.message : 'Unable to load organizational chart.');
+      })
       .finally(() => setLoading(false));
   }, [companyId]);
 
@@ -38,6 +46,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
         const response = await apiPost<{ runId?: string; message?: string }>(`/api/agents/${agent._id}/invoke`);
         setActionMessage(`Heartbeat triggered for ${agent.name}.`);
         if (response.runId) {
+          setLastRunId(response.runId);
           setActiveRunId(response.runId);
         }
         return;
@@ -90,12 +99,12 @@ export default function OrgChart({ companyId }: { companyId: string }) {
         </button>
       </header>
       {actionMessage && (
-        <div className="mb-4 flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">
+        <div role="status" className="mb-4 flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">
           <span>{actionMessage}</span>
-          {activeRunId && (
+          {lastRunId && (
             <button
               type="button"
-              onClick={() => setActiveRunId(activeRunId)}
+              onClick={() => setActiveRunId(lastRunId)}
               className="inline-flex items-center gap-1.5 rounded border border-violet-500/40 bg-violet-900/40 px-2.5 py-1 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-800/60"
             >
               <Terminal className="h-3 w-3 text-violet-400" />
@@ -104,9 +113,18 @@ export default function OrgChart({ companyId }: { companyId: string }) {
           )}
         </div>
       )}
+      {loadError && (
+        <p role="alert" className="mb-4 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-300">
+          {loadError}
+        </p>
+      )}
 
       {loading ? (
         <div className="flex h-64 items-center justify-center text-sm text-zinc-500">Loading organizational structure...</div>
+      ) : roots.length === 0 ? (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-10 text-center text-sm text-zinc-500">
+          No agents in this workspace yet. Click &ldquo;Hire Agent&rdquo; or seed the demo startup from Settings.
+        </div>
       ) : (
         <div className="flex min-w-max justify-center">
           {roots.map((root) => (
