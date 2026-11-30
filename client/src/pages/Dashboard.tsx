@@ -451,13 +451,12 @@ export default function Dashboard({ companyId }: { companyId: string }) {
                         </td>
                         <td className="px-4 py-3">
                           <span
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                              run.status === 'running'
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${run.status === 'running'
                                 ? 'bg-blue-500/10 text-blue-400'
                                 : isFailed
                                   ? 'bg-red-500/10 text-red-400'
                                   : 'bg-emerald-500/10 text-emerald-400'
-                            }`}
+                              }`}
                           >
                             {run.status === 'running' ? (
                               <Terminal className="h-3 w-3 animate-pulse" />
