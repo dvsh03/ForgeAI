@@ -4,6 +4,24 @@ const app = require('../../src/app');
 describe('Dev 1 QA: Auth, Vault, Tenant Isolation & Upload Signing Verification', () => {
   let userA, tokenA, companyAId, issueAId;
   let userB, tokenB, companyBId;
+  let prevCloudName, prevCloudKey, prevCloudSecret;
+
+  beforeAll(() => {
+    prevCloudName = process.env.CLOUDINARY_CLOUD_NAME;
+    prevCloudKey = process.env.CLOUDINARY_API_KEY;
+    prevCloudSecret = process.env.CLOUDINARY_API_SECRET;
+  });
+
+  afterAll(() => {
+    if (prevCloudName === undefined) delete process.env.CLOUDINARY_CLOUD_NAME;
+    else process.env.CLOUDINARY_CLOUD_NAME = prevCloudName;
+
+    if (prevCloudKey === undefined) delete process.env.CLOUDINARY_API_KEY;
+    else process.env.CLOUDINARY_API_KEY = prevCloudKey;
+
+    if (prevCloudSecret === undefined) delete process.env.CLOUDINARY_API_SECRET;
+    else process.env.CLOUDINARY_API_SECRET = prevCloudSecret;
+  });
 
   beforeEach(async () => {
     // Set Cloudinary live credentials in process.env for QA testing

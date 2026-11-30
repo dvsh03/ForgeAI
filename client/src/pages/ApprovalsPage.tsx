@@ -13,6 +13,8 @@ export default function ApprovalsPage({ companyId }: { companyId: string }) {
   const [actionError, setActionError] = useState('');
 
   useEffect(() => {
+    setLoading(true);
+    setActionError('');
     Promise.all([
       apiGet<{ approvals: Approval[] }>(`/api/companies/${companyId}/approvals`),
       apiGet<{ incidents: BudgetIncident[] }>(`/api/companies/${companyId}/budget-incidents`),
@@ -21,9 +23,10 @@ export default function ApprovalsPage({ companyId }: { companyId: string }) {
         setApprovals(approvalResponse.approvals || []);
         setIncidents(incidentResponse.incidents || []);
       })
-      .catch(() => {
+      .catch((error) => {
         setApprovals([]);
         setIncidents([]);
+        setActionError(error instanceof Error ? error.message : 'Unable to load governance approvals.');
       })
       .finally(() => setLoading(false));
   }, [companyId]);
