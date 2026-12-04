@@ -33,7 +33,7 @@ import {
   Sparkles,
   Wifi,
 } from 'lucide-react';
-import { apiGet, apiPost, checkBackendHealth } from '../lib/api';
+import { apiPost, checkBackendHealth } from '../lib/api';
 import type { Company } from '../types/models';
 import AnimatedDialog from './AnimatedDialog';
 import { useToast } from './ToastProvider';
@@ -48,8 +48,11 @@ export type AppRoute =
 
 interface LayoutProps {
   currentUser: { name: string; email: string };
+  companies: Company[];
+  companiesLoading: boolean;
   activeCompanyId: string;
   onSelectCompany: (companyId: string) => void;
+  onCompanyCreated: (company: Company) => void;
   route: string;
   onNavigate: (nextRoute: AppRoute) => void;
   pendingApprovalsCount: number;
@@ -59,8 +62,11 @@ interface LayoutProps {
 
 export default function Layout({
   currentUser,
+  companies,
+  companiesLoading,
   activeCompanyId,
   onSelectCompany,
+  onCompanyCreated,
   route,
   onNavigate,
   pendingApprovalsCount,
@@ -71,7 +77,6 @@ export default function Layout({
   const toast = useToast();
 
   // ── Company Switcher State ────────────────────────────────
-  const [companies, setCompanies] = useState<Company[]>([]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -105,25 +110,6 @@ export default function Layout({
     return () => window.clearInterval(pollId);
   }, [coldStartWaking]);
 
-  // ── Fetch User Companies ──────────────────────────────────
-  useEffect(() => {
-    apiGet<Company[] | { companies: Company[] }>('/api/companies')
-      .then((res) => {
-        const list = Array.isArray(res) ? res : res.companies || [];
-        setCompanies(list);
-        if (
-          list.length > 0 &&
-          activeCompanyId === 'demo_company_1' &&
-          !list.some((c) => c._id === 'demo_company_1')
-        ) {
-          onSelectCompany(list[0]._id);
-        }
-      })
-      .catch(() => {
-        // Fallback if backend unavailable
-      });
-  }, [activeCompanyId, onSelectCompany]);
-
   // Close company dropdown on outside click
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -139,8 +125,10 @@ export default function Layout({
   }, []);
 
   const activeCompany = companies.find((c) => c._id === activeCompanyId);
-  const displayName = activeCompany?.name || 'Forge AI';
-  const displayPrefix = activeCompany?.issuePrefix || 'FORGE';
+  const displayName =
+    activeCompany?.name || (companiesLoading ? 'Loading…' : 'No Workspace');
+  const displayPrefix =
+    activeCompany?.issuePrefix || (companiesLoading ? 'SYNC' : 'SETUP');
 
   // ── Create Company Handler ────────────────────────────────
   const handleCreateCompany = async (e: FormEvent) => {
@@ -159,7 +147,7 @@ export default function Layout({
         },
       );
       const created = 'company' in res ? res.company : res;
-      setCompanies((prev) => [created, ...prev]);
+      onCompanyCreated(created);
       onSelectCompany(created._id);
       setCreateOpen(false);
       setSwitcherOpen(false);
@@ -180,6 +168,7 @@ export default function Layout({
 
   // ── 1-Click Load Demo Company Handler (Day 13) ────────────
   const handleLoadDemo = async () => {
+    if (!activeCompanyId) return;
     setSeeding(true);
     try {
       await apiPost(`/api/companies/${activeCompanyId}/seed-demo`);
@@ -304,8 +293,8 @@ export default function Layout({
                       );
                     })
                   ) : (
-                    <div className="px-3 py-1.5 text-xs text-zinc-400">
-                      Forge AI <span className="font-mono text-[10px]">(FORGE)</span>
+                    <div className="px-3 py-1.5 text-xs text-zinc-500">
+                      No workspaces yet
                     </div>
                   )}
                 </div>
@@ -353,21 +342,23 @@ export default function Layout({
           </nav>
 
           {/* 1-Click Load Demo Company Button (Day 13 / UI/UX Brief §2) */}
-          <div className="mb-3">
-            <button
-              type="button"
-              onClick={handleLoadDemo}
-              disabled={seeding}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-2 text-xs font-medium text-violet-300 transition-colors hover:bg-violet-600/25 disabled:opacity-50"
-            >
-              {seeding ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-              )}
-              {seeding ? 'Seeding Demo…' : '+ Load Demo'}
-            </button>
-          </div>
+          {activeCompanyId && (
+            <div className="mb-3">
+              <button
+                type="button"
+                onClick={handleLoadDemo}
+                disabled={seeding}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-2 text-xs font-medium text-violet-300 transition-colors hover:bg-violet-600/25 disabled:opacity-50"
+              >
+                {seeding ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                )}
+                {seeding ? 'Seeding Demo…' : '+ Load Demo'}
+              </button>
+            </div>
+          )}
 
           {/* User Profile & Logout */}
           <div className="flex items-center justify-between border-t border-zinc-800 px-1 pt-3">

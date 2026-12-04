@@ -102,57 +102,7 @@ router.post('/', async (req, res) => {
  */
 router.get('/:cid/agents', requireCompanyMember, async (req, res) => {
   try {
-    let agents = await Agent.find({ companyId: req.company._id }).sort({ createdAt: 1 }).lean();
-    if (agents.length === 0) {
-      const ceo = await Agent.create({
-        companyId: req.company._id,
-        name: 'Atlas (CEO)',
-        title: 'Chief Executive Agent',
-        role: 'CEO',
-        adapter: 'groq_llm',
-        model: 'llama-3.3-70b-versatile',
-        status: 'idle',
-        budgetMonthlyCents: 500,
-        instructionsMarkdown: '# CEO Directive\nCoordinate team, break high-level goals into atomic tickets.',
-      });
-      const cto = await Agent.create({
-        companyId: req.company._id,
-        name: 'Ada (CTO)',
-        title: 'Chief Technical Agent',
-        role: 'CTO',
-        reportsTo: ceo._id,
-        adapter: 'groq_llm',
-        model: 'llama-3.3-70b-versatile',
-        status: 'idle',
-        budgetMonthlyCents: 350,
-        instructionsMarkdown: '# CTO Directive\nArchitect backend, enforce atomic locks and microcent accounting.',
-      });
-      const dev = await Agent.create({
-        companyId: req.company._id,
-        name: 'Nexus (Engineer)',
-        title: 'Lead Full Stack Engineer',
-        role: 'Senior Engineer',
-        reportsTo: cto._id,
-        adapter: 'groq_llm',
-        model: 'llama-3.3-70b-versatile',
-        status: 'idle',
-        budgetMonthlyCents: 250,
-        instructionsMarkdown: '# Senior Engineer Directive\nImplement components, write tests, attach deliverables.',
-      });
-      const qa = await Agent.create({
-        companyId: req.company._id,
-        name: 'Vigil (QA Gatekeeper)',
-        title: 'QA & Security Engineer',
-        role: 'QA Engineer',
-        reportsTo: cto._id,
-        adapter: 'gemini_llm',
-        model: 'gemini-2.5-flash',
-        status: 'idle',
-        budgetMonthlyCents: 200,
-        instructionsMarkdown: '# QA Directive\nVerify acceptance criteria and inspect deliverables before closing tickets.',
-      });
-      agents = [ceo, cto, dev, qa].map((a) => a.toObject());
-    }
+    const agents = await Agent.find({ companyId: req.company._id }).sort({ createdAt: 1 }).lean();
     return res.status(200).json({
       agents: agents.map((agent) => ({
         ...agent,
@@ -380,46 +330,11 @@ router.patch('/:cid', requireCompanyMember, async (req, res) => {
  */
 router.get('/:cid/approvals', requireCompanyMember, async (req, res) => {
   try {
-    let approvals = await Approval.find({ companyId: req.company._id })
+    const approvals = await Approval.find({ companyId: req.company._id })
       .sort({ createdAt: -1 })
       .limit(200)
       .populate('agentId', 'name')
       .lean();
-
-    // If company has no approvals yet, auto-seed 2 realistic pending approvals for testing
-    if (approvals.length === 0) {
-      const ceo = await Agent.findOne({ companyId: req.company._id, role: 'CEO' }) || await Agent.findOne({ companyId: req.company._id });
-      const cto = await Agent.findOne({ companyId: req.company._id, role: 'CTO' }) || ceo;
-      if (ceo) {
-        const app1 = await Approval.create({
-          companyId: req.company._id,
-          agentId: ceo._id,
-          type: 'strategy_plan',
-          payload: {
-            objective: 'Deploy automated CI/CD pipeline & verify zero-downtime releases',
-            targetDate: '2026-12-01',
-            estimatedBudgetCents: 500,
-          },
-          status: 'pending',
-        });
-        const app2 = await Approval.create({
-          companyId: req.company._id,
-          agentId: cto ? cto._id : ceo._id,
-          type: 'hire_agent',
-          payload: {
-            name: 'Mira (Data Analyst)',
-            role: 'researcher',
-            title: 'Data & Growth Analyst',
-            budgetMonthlyCents: 250,
-          },
-          status: 'pending',
-        });
-        approvals = [
-          { ...app1.toObject(), agentId: { _id: ceo._id, name: ceo.name } },
-          { ...app2.toObject(), agentId: { _id: cto._id, name: cto.name } },
-        ];
-      }
-    }
 
     return res.status(200).json({
       approvals: approvals.map((approval) => ({

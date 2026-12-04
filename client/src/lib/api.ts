@@ -352,6 +352,7 @@ async function apiFetch<T>(
     if (response.status === 401 && getToken()) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+      localStorage.removeItem('activeCompanyId');
       window.dispatchEvent(new Event('auth:logout'));
     }
     throw new ApiError(

@@ -174,19 +174,51 @@ function getDeliverableDisplay(del: Deliverable) {
   const type = del.type || del.kind || 'url';
   const title =
     del.title || del.label || del.contentOrUrl || del.url || 'Attachment';
-  const url = del.contentOrUrl || del.url || '';
+  const rawUrl = del.contentOrUrl || del.url || '';
+  const isCloudinary = rawUrl.includes('res.cloudinary.com');
+  const isPdf = /\.pdf(\?.*)?$/i.test(rawUrl) || del.mimeType === 'application/pdf';
+
+  // Safe direct download/view URL:
+  // Using fl_attachment forces Cloudinary to deliver the PDF directly without 401 delivery restriction
+  const safeOpenUrl = isCloudinary && isPdf && !rawUrl.includes('/fl_attachment')
+    ? rawUrl.replace('/upload/', '/upload/fl_attachment/')
+    : rawUrl;
+
+  // Cloudinary on-the-fly thumbnail transformation: render page 1 as PNG
+  const pdfThumbnailUrl = isCloudinary && isPdf
+    ? rawUrl.replace('/upload/', '/upload/f_png,pg_1,w_600,c_limit/')
+    : null;
+
+  // Google Docs viewer URL for inline PDF reading
+  const googleDocsViewerUrl = isPdf && /^https?:\/\//i.test(rawUrl)
+    ? `https://docs.google.com/viewer?url=${encodeURIComponent(rawUrl)}&embedded=true`
+    : null;
+
   const isImage =
-    /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(url) ||
-    url.startsWith('data:image/') ||
+    /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(rawUrl) ||
+    rawUrl.startsWith('data:image/') ||
     del.mimeType?.startsWith('image/');
-  const isPdf = /\.pdf(\?.*)?$/i.test(url) || del.mimeType === 'application/pdf';
   const isAudio =
-    /\.(mp3|wav|ogg|m4a)(\?.*)?$/i.test(url) ||
+    /\.(mp3|wav|ogg|m4a)(\?.*)?$/i.test(rawUrl) ||
     del.mimeType?.startsWith('audio/');
   const isVideo =
-    /\.(mp4|webm|mov)(\?.*)?$/i.test(url) || del.mimeType?.startsWith('video/');
-  const isHttp = /^https?:\/\//i.test(url) || url.startsWith('data:');
-  return { type, title, url, isImage, isPdf, isAudio, isVideo, isHttp };
+    /\.(mp4|webm|mov)(\?.*)?$/i.test(rawUrl) || del.mimeType?.startsWith('video/');
+  const isHttp = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+
+  return {
+    type,
+    title,
+    url: rawUrl,
+    safeOpenUrl,
+    pdfThumbnailUrl,
+    googleDocsViewerUrl,
+    isImage,
+    isPdf,
+    isAudio,
+    isVideo,
+    isHttp,
+    isCloudinary,
+  };
 }
 
 // ── Component ──────────────────────────────────────────────
@@ -1131,10 +1163,10 @@ export default function IssueDrawer({
                 <p className="text-xs font-medium text-zinc-200">
                   {isUploadingFile
                     ? 'Uploading to Cloudinary Free…'
-                    : 'Drop images, PDFs, audio, or video here — or click to browse'}
+                    : 'Drop images (.png, .jpg), PDFs, audio, or video here — or click to browse'}
                 </p>
-                <p className="mt-1 text-[10px] text-zinc-500">
-                  Direct signed upload via /api/uploads/sign (preserves MongoDB 512 MB limit)
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  Direct signed upload via /api/uploads/sign • Images (.png/.jpg) open with instant preview
                 </p>
                 <input
                   ref={fileInputRef}
@@ -1287,7 +1319,7 @@ export default function IssueDrawer({
                           <div className="truncate">
                             {info.isHttp ? (
                               <a
-                                href={info.url}
+                                href={info.safeOpenUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-xs font-medium text-zinc-200 hover:text-violet-300 hover:underline"
@@ -1310,7 +1342,7 @@ export default function IssueDrawer({
                         <div className="flex items-center gap-1.5">
                           {info.isHttp && (
                             <a
-                              href={info.url}
+                              href={info.safeOpenUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="rounded p-1 text-zinc-500 hover:text-zinc-300"
@@ -1330,10 +1362,10 @@ export default function IssueDrawer({
                         </div>
                       </div>
 
-                      {/* Rich Media / Markdown Previews */}
+                      {/* Rich Media / Markdown / PDF Previews */}
                       {info.isImage && info.isHttp && (
                         <a
-                          href={info.url}
+                          href={info.safeOpenUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="block overflow-hidden rounded border border-zinc-800"
@@ -1344,6 +1376,58 @@ export default function IssueDrawer({
                             className="max-h-40 w-full object-cover"
                           />
                         </a>
+                      )}
+
+                      {/* PDF Preview & Safe Delivery Handling */}
+                      {info.isPdf && info.isHttp && (
+                        <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950 p-2.5">
+                          {info.pdfThumbnailUrl && (
+                            <a
+                              href={info.safeOpenUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="group relative block overflow-hidden rounded border border-zinc-800 bg-zinc-900"
+                              title="Click to view/download PDF"
+                            >
+                              <img
+                                src={info.pdfThumbnailUrl}
+                                alt={`${info.title} Preview`}
+                                className="max-h-48 w-full object-contain bg-zinc-950"
+                                onError={(e) => {
+                                  (e.target as HTMLElement).style.display = 'none';
+                                }}
+                              />
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
+                                <span className="rounded bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-100 shadow">
+                                  Open / Download PDF
+                                </span>
+                              </div>
+                            </a>
+                          )}
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-zinc-500">PDF Document</span>
+                            <div className="flex items-center gap-2">
+                              {info.googleDocsViewerUrl && (
+                                <a
+                                  href={info.googleDocsViewerUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-violet-400 hover:text-violet-300 hover:underline"
+                                >
+                                  View Online
+                                </a>
+                              )}
+                              <a
+                                href={info.safeOpenUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-medium text-emerald-400 hover:text-emerald-300 hover:underline"
+                              >
+                                Download
+                              </a>
+                            </div>
+                          </div>
+                        </div>
                       )}
 
                       {info.isAudio && info.isHttp && (

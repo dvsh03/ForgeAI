@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
-const { Issue, IssueComment, Agent, Goal, Company, User } = require('../models');
+const { Issue, IssueComment, Agent, Goal } = require('../models');
 const { checkoutIssue } = require('../services/issueLockService');
 const { allocateIssueKey } = require('../utils/issueKey');
 const { callGemini } = require('../adapters/geminiAdapter');
@@ -28,28 +28,6 @@ const loadIssueAndRequireMember = async (req, res, next) => {
   }
 };
 
-async function getOrCreateDemoCompany() {
-  let company = (await Company.findOne({ name: 'Forge AI' })) || (await Company.findOne());
-  if (company) return company;
-
-  let owner = await User.findOne();
-  if (!owner) {
-    owner = await User.create({
-      name: 'Forge Operator',
-      email: 'operator@forgeai.dev',
-      password: 'ForgeOperator2026!',
-    });
-  }
-
-  company = await Company.create({
-    name: 'Forge AI',
-    issuePrefix: 'FORGE',
-    ownerUserId: owner._id,
-    members: [{ userId: owner._id, role: 'owner' }],
-  });
-  return company;
-}
-
 // ── GET /api/companies/:cid/issues ──────────────────────────
 router.get('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
   try {
@@ -64,10 +42,9 @@ router.get('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
 // ── POST /api/companies/:cid/issues ─────────────────────────
 router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
   try {
-    const { cid } = req.params;
     const { title, description, priority, status, assigneeAgentId, goalId, acceptanceCriteria } = req.body;
 
-    const companyId = req.company ? req.company._id : (mongoose.Types.ObjectId.isValid(cid) ? cid : (await getOrCreateDemoCompany())._id);
+    const companyId = req.company._id;
     let keyInfo = { issueNumber: 1, issueKey: `PAP-${Date.now().toString().slice(-4)}` };
 
     try {
