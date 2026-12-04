@@ -118,6 +118,45 @@ router.get('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
   }
 });
 
+// ── POST /api/companies/:cid/goals ──────────────────────────
+router.post('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
+  try {
+    const companyId = req.company ? req.company._id : req.params.cid;
+    const { title, description = '', status = 'active', targetDate = null } = req.body;
+
+    if (typeof title !== 'string' || !title.trim() || title.trim().length > 200) {
+      return res.status(400).json({ error: 'Goal title is required (max 200 characters)' });
+    }
+    if (typeof description !== 'string' || description.length > 2000) {
+      return res.status(400).json({ error: 'Goal description cannot exceed 2000 characters' });
+    }
+    if (!['active', 'completed', 'paused'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid goal status' });
+    }
+
+    let parsedTargetDate = null;
+    if (targetDate) {
+      parsedTargetDate = new Date(targetDate);
+      if (Number.isNaN(parsedTargetDate.getTime())) {
+        return res.status(400).json({ error: 'Invalid targetDate value' });
+      }
+    }
+
+    const goal = await Goal.create({
+      companyId,
+      title: title.trim(),
+      description: description.trim(),
+      status,
+      targetDate: parsedTargetDate,
+      createdByUserId: req.user ? req.user._id : null,
+    });
+
+    res.status(201).json(goal);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── GET /api/issues/:id ─────────────────────────────────────
 router.get('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
   res.json(req.issue);
@@ -129,6 +168,17 @@ router.patch('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
     const { id } = req.params;
     const previousAssigneeId = req.issue.assigneeAgentId ? req.issue.assigneeAgentId.toString() : null;
     const { companyId: _ignoreCompanyId, _id: _ignoreId, issueNumber: _ignoreNum, issueKey: _ignoreKey, ...safeUpdates } = req.body;
+
+    if (
+      safeUpdates.status === 'done' &&
+      req.issue.status !== 'in_review' &&
+      req.issue.status !== 'done'
+    ) {
+      return res.status(409).json({
+        error: 'Evidence-based QA gate: tickets must pass through in_review before moving to done.',
+      });
+    }
+
     const updated = await Issue.findByIdAndUpdate(
       id,
       { $set: safeUpdates },

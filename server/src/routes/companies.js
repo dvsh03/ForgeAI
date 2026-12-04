@@ -9,6 +9,7 @@ const IssueComment = require('../models/IssueComment');
 const ActivityLog = require('../models/ActivityLog');
 const Approval = require('../models/Approval');
 const BudgetIncident = require('../models/BudgetIncident');
+const CostEvent = require('../models/CostEvent');
 const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
 const { scrubSensitiveData } = require('../services/vault');
@@ -167,6 +168,48 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
       if (!manager) {
         return res.status(400).json({ error: 'Manager must belong to this company' });
       }
+    }
+
+    const existingAgentsCount = await Agent.countDocuments({ companyId: req.company._id });
+    if (req.company.requireHireApproval && existingAgentsCount > 0 && req.body.bypassApproval !== true) {
+      const requester = reportsTo
+        ? { _id: reportsTo }
+        : await Agent.findOne({ companyId: req.company._id }).sort({ createdAt: 1 }).select('_id');
+
+      const approval = await Approval.create({
+        companyId: req.company._id,
+        agentId: requester._id,
+        requestedByAgentId: requester._id,
+        type: 'hire_agent',
+        payload: {
+          name: name.trim(),
+          title: typeof title === 'string' ? title.trim() : '',
+          role: role.trim(),
+          reportsTo: reportsTo || null,
+          adapterType,
+          model: typeof model === 'string' && model.trim() ? model.trim() : 'llama-3.3-70b-versatile',
+          budgetMonthlyCents,
+        },
+        status: 'pending',
+      });
+
+      await recordActivity({
+        companyId: req.company._id,
+        actorType: 'user',
+        actorId: req.user._id,
+        actorName: req.user.name,
+        action: 'request_hire_agent',
+        entityType: 'Approval',
+        entityId: approval._id,
+        details: { name: name.trim(), role: role.trim(), adapter: adapterType },
+        ip: req.ip || '',
+      });
+
+      return res.status(202).json({
+        message: 'Hire request queued for human board approval',
+        pendingApproval: true,
+        approval,
+      });
     }
 
     const created = await Agent.create({
@@ -329,6 +372,52 @@ router.get('/:cid/budget-incidents', requireCompanyMember, async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch budget incidents', details: err.message });
+  }
+});
+
+/**
+ * @route   GET /api/companies/:cid/costs
+ * @desc    List monthly cost summary and itemized microcent CostEvents
+ * @access  Private (Company Member)
+ */
+router.get('/:cid/costs', requireCompanyMember, async (req, res) => {
+  try {
+    const companyId = req.company._id;
+    const [events, agents] = await Promise.all([
+      CostEvent.find({ companyId })
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .populate('agentId', 'name role')
+        .lean(),
+      Agent.find({ companyId })
+        .select('name role budgetMonthlyCents spentMonthlyMicrocents status')
+        .sort({ spentMonthlyMicrocents: -1 })
+        .lean(),
+    ]);
+
+    return res.status(200).json({
+      companyId: companyId.toString(),
+      budgetMonthlyCents: req.company.budgetMonthlyCents,
+      spentMonthlyMicrocents: req.company.spentMonthlyMicrocents,
+      events: events.map((event) => ({
+        ...event,
+        _id: event._id.toString(),
+        companyId: event.companyId.toString(),
+        agentName: event.agentId?.name || 'Agent',
+        agentRole: event.agentId?.role || '',
+        agentId: event.agentId?._id?.toString() || event.agentId?.toString() || '',
+      })),
+      byAgent: agents.map((agent) => ({
+        agentId: agent._id.toString(),
+        name: agent.name,
+        role: agent.role,
+        budgetMonthlyCents: agent.budgetMonthlyCents,
+        spentMonthlyMicrocents: agent.spentMonthlyMicrocents,
+        status: agent.status,
+      })),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to fetch company costs', details: err.message });
   }
 });
 

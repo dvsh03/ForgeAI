@@ -14,13 +14,17 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
   const [draft, setDraft] = useState(agent.instructionsMarkdown);
   const [budget, setBudget] = useState(agent.budgetMonthlyCents);
   const [heartbeatCron, setHeartbeatCron] = useState(agent.adapterConfig.heartbeatCron || '0 * * * *');
+  const [autoHeartbeatEnabled, setAutoHeartbeatEnabled] = useState(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
   const [saving, setSaving] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const [revisions, setRevisions] = useState<Array<{ _id: string; changedKeys: string[]; createdAt: string }>>([]);
 
   useEffect(() => {
     setDraft(agent.instructionsMarkdown);
     setBudget(agent.budgetMonthlyCents);
     setHeartbeatCron(agent.adapterConfig.heartbeatCron || '0 * * * *');
+    setAutoHeartbeatEnabled(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
+    setErrorMessage('');
   }, [agent]);
 
   useEffect(() => {
@@ -34,20 +38,32 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
   }, [tab, agent]);
 
   const restoreRevision = async (revisionId: string) => {
-    const updated = await apiPost<Agent>(`/api/agents/${agent._id}/revisions/${revisionId}/rollback`);
-    setDraft(updated.instructionsMarkdown);
-    onUpdated(updated);
+    setErrorMessage('');
+    try {
+      const updated = await apiPost<Agent>(`/api/agents/${agent._id}/revisions/${revisionId}/rollback`);
+      setDraft(updated.instructionsMarkdown);
+      setBudget(updated.budgetMonthlyCents);
+      setHeartbeatCron(updated.adapterConfig.heartbeatCron || '0 * * * *');
+      setAutoHeartbeatEnabled(Boolean(updated.adapterConfig.autoHeartbeatEnabled));
+      onUpdated(updated);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to roll back agent configuration.');
+    }
   };
 
   const save = async () => {
     setSaving(true);
+    setErrorMessage('');
     try {
       const updated = await apiPatch<Agent>(`/api/agents/${agent._id}`, {
         instructionsMarkdown: draft,
         budgetMonthlyCents: budget,
         heartbeatCron,
+        autoHeartbeatEnabled,
       });
       onUpdated(updated);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to save agent changes.');
     } finally {
       setSaving(false);
     }
@@ -105,10 +121,24 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
             <label className="block text-xs text-zinc-400">Monthly budget (USD cents)
               <input type="number" min="0" value={budget} onChange={(event) => setBudget(Number(event.target.value))} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200" />
             </label>
-            <label className="block text-xs text-zinc-400">Heartbeat schedule
-              <input value={heartbeatCron} onChange={(event) => setHeartbeatCron(event.target.value)} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200" />
+            <label className="block text-xs text-zinc-400">Heartbeat schedule (5-field cron)
+              <input value={heartbeatCron} onChange={(event) => setHeartbeatCron(event.target.value)} placeholder="0 * * * *" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200" />
+            </label>
+            <label className="flex items-center justify-between rounded-lg border border-zinc-800 px-3 py-3 text-xs text-zinc-300">
+              Enable automatic scheduled heartbeats
+              <input
+                type="checkbox"
+                checked={autoHeartbeatEnabled}
+                onChange={(event) => setAutoHeartbeatEnabled(event.target.checked)}
+                className="h-4 w-4 accent-violet-600"
+              />
             </label>
           </div>
+        )}
+        {errorMessage && (
+          <p role="alert" className="mt-4 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-300">
+            {errorMessage}
+          </p>
         )}
       </div>
 

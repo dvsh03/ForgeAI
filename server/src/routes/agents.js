@@ -7,6 +7,7 @@ const Issue = require('../models/Issue');
 const WakeupQueue = require('../models/WakeupQueue');
 const HeartbeatRun = require('../models/HeartbeatRun');
 const { executeHeartbeat } = require('../services/heartbeatEngine');
+const { isValidCronExpression } = require('../services/cronScheduler');
 const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
 
@@ -60,7 +61,7 @@ router.use('/:agentId', loadAgent, requireCompanyMember);
 router.patch('/:agentId', async (req, res) => {
   try {
     const updates = {};
-    const { instructionsMarkdown, budgetMonthlyCents, adapterType, model, webhookUrl, heartbeatCron, autoHeartbeatEnabled } = req.body;
+    const { instructionsMarkdown, budgetMonthlyCents, adapterType, model, webhookUrl, heartbeatCron, autoHeartbeatEnabled, reportsTo } = req.body;
 
     if (instructionsMarkdown !== undefined) {
       if (typeof instructionsMarkdown !== 'string' || instructionsMarkdown.length > 15000) {
@@ -96,13 +97,46 @@ router.patch('/:agentId', async (req, res) => {
       if (typeof heartbeatCron !== 'string' || heartbeatCron.length > 100) {
         return res.status(400).json({ error: 'Heartbeat schedule must be a string of at most 100 characters' });
       }
-      updates.heartbeatCron = heartbeatCron.trim();
+      const trimmedCron = heartbeatCron.trim();
+      if (trimmedCron && !isValidCronExpression(trimmedCron)) {
+        return res.status(400).json({ error: 'Heartbeat schedule must be a valid 5-field cron expression (e.g. "0 * * * *")' });
+      }
+      updates.heartbeatCron = trimmedCron;
     }
     if (autoHeartbeatEnabled !== undefined) {
       if (typeof autoHeartbeatEnabled !== 'boolean') {
         return res.status(400).json({ error: 'autoHeartbeatEnabled must be a boolean' });
       }
       updates.autoHeartbeatEnabled = autoHeartbeatEnabled;
+    }
+    if (reportsTo !== undefined) {
+      if (reportsTo === null || reportsTo === '') {
+        updates.reportsTo = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(reportsTo)) {
+          return res.status(400).json({ error: 'Invalid manager agent ID format' });
+        }
+        if (String(reportsTo) === req.agent._id.toString()) {
+          return res.status(400).json({ error: 'Agent cannot report to itself' });
+        }
+        const manager = await Agent.findOne({ _id: reportsTo, companyId: req.agent.companyId });
+        if (!manager) {
+          return res.status(400).json({ error: 'Manager must belong to this company' });
+        }
+        // Walk ancestor chain to prevent circular reporting loops
+        const visited = new Set([req.agent._id.toString()]);
+        let cursor = manager;
+        while (cursor) {
+          const cursorId = cursor._id.toString();
+          if (visited.has(cursorId)) {
+            return res.status(400).json({ error: 'Circular reporting hierarchy is not allowed' });
+          }
+          visited.add(cursorId);
+          if (!cursor.reportsTo) break;
+          cursor = await Agent.findOne({ _id: cursor.reportsTo, companyId: req.agent.companyId }).select('_id reportsTo');
+        }
+        updates.reportsTo = manager._id;
+      }
     }
 
     const before = req.agent.toObject();
