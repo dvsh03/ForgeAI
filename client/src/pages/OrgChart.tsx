@@ -62,12 +62,20 @@ export default function OrgChart({ companyId }: { companyId: string }) {
     event.preventDefault();
     setHiring(true);
     setHireError('');
+    setActionMessage('');
     try {
-      const response = await apiPost<{ agent: Agent }>(`/api/companies/${companyId}/agents`, {
-        ...hireForm,
-        reportsTo: hireForm.reportsTo || null,
-      });
-      setAgents((current) => [...current, response.agent]);
+      const response = await apiPost<{ agent?: Agent; pendingApproval?: boolean; message?: string }>(
+        `/api/companies/${companyId}/agents`,
+        {
+          ...hireForm,
+          reportsTo: hireForm.reportsTo || null,
+        },
+      );
+      if (response.pendingApproval || !response.agent) {
+        setActionMessage(`Hire request for ${hireForm.name} queued in Approvals Inbox.`);
+      } else {
+        setAgents((current) => [...current, response.agent!]);
+      }
       setHireOpen(false);
       setHireForm({
         name: '',

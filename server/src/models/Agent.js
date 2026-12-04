@@ -85,6 +85,10 @@ const agentSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    lastScheduledAt: {
+      type: Date,
+      default: null,
+    },
     lastActiveAt: {
       type: Date,
       default: null,

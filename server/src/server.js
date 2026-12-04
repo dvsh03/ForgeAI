@@ -3,6 +3,7 @@ const app = require('./app');
 const { connectDB, disconnectDB } = require('./config/db');
 const { startWatchdog, stopWatchdog } = require('./services/watchdog');
 const { startWakeupWorker, stopWakeupWorker } = require('./services/wakeupQueue');
+const { startCronScheduler, stopCronScheduler } = require('./services/cronScheduler');
 
 const PORT = process.env.PORT || 5000;
 
@@ -13,9 +14,10 @@ const startServer = async () => {
     // Connect to database
     await connectDB();
 
-    // Start 30-second Zombie Lock Watchdog and WakeupQueue consumer
+    // Start 30-second Zombie Lock Watchdog, WakeupQueue consumer, and Cron Scheduler
     startWatchdog();
     startWakeupWorker();
+    startCronScheduler();
 
     server = app.listen(PORT, () => {
       console.log(`=================================================`);
@@ -36,6 +38,7 @@ const shutdown = async (signal) => {
   console.log(`\n[Server] Received ${signal}. Initiating graceful shutdown...`);
   stopWatchdog();
   stopWakeupWorker();
+  stopCronScheduler();
   if (server) {
     server.close(async () => {
       console.log('[Server] HTTP listener closed.');
