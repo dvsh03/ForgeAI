@@ -1,9 +1,12 @@
 const express = require('express');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Agent = require('../models/Agent');
 const AgentConfigRevision = require('../models/AgentConfigRevision');
+const AgentApiKey = require('../models/AgentApiKey');
 const BudgetIncident = require('../models/BudgetIncident');
 const Issue = require('../models/Issue');
+const Skill = require('../models/Skill');
 const WakeupQueue = require('../models/WakeupQueue');
 const HeartbeatRun = require('../models/HeartbeatRun');
 const { executeHeartbeat } = require('../services/heartbeatEngine');
@@ -20,6 +23,7 @@ const serializeAgent = (agent) => ({
   title: agent.title || '',
   role: agent.role,
   reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
+  skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
   adapterType: agent.adapter,
   adapterConfig: {
     model: agent.model,
@@ -61,7 +65,7 @@ router.use('/:agentId', loadAgent, requireCompanyMember);
 router.patch('/:agentId', async (req, res) => {
   try {
     const updates = {};
-    const { instructionsMarkdown, budgetMonthlyCents, adapterType, model, webhookUrl, heartbeatCron, autoHeartbeatEnabled, reportsTo } = req.body;
+    const { instructionsMarkdown, budgetMonthlyCents, adapterType, model, webhookUrl, heartbeatCron, autoHeartbeatEnabled, reportsTo, skillIds } = req.body;
 
     if (instructionsMarkdown !== undefined) {
       if (typeof instructionsMarkdown !== 'string' || instructionsMarkdown.length > 15000) {
@@ -137,6 +141,24 @@ router.patch('/:agentId', async (req, res) => {
         }
         updates.reportsTo = manager._id;
       }
+    }
+    if (skillIds !== undefined) {
+      if (!Array.isArray(skillIds)) {
+        return res.status(400).json({ error: 'skillIds must be an array of skill IDs' });
+      }
+      const uniqueIds = [...new Set(skillIds.map((id) => String(id || '').trim()).filter(Boolean))];
+      for (const sid of uniqueIds) {
+        if (!mongoose.Types.ObjectId.isValid(sid)) {
+          return res.status(400).json({ error: 'Invalid skill ID format in skillIds' });
+        }
+      }
+      if (uniqueIds.length > 0) {
+        const count = await Skill.countDocuments({ _id: { $in: uniqueIds }, companyId: req.agent.companyId });
+        if (count !== uniqueIds.length) {
+          return res.status(400).json({ error: 'All attached skills must belong to this company' });
+        }
+      }
+      updates.skillIds = uniqueIds;
     }
 
     const before = req.agent.toObject();
@@ -218,7 +240,7 @@ router.post('/:agentId/revisions/:revisionId/rollback', async (req, res) => {
     }
 
     const snapshot = revision.snapshot || {};
-    const restoredFields = ['instructionsMarkdown', 'adapter', 'model', 'budgetMonthlyCents', 'webhookUrl', 'heartbeatCron', 'autoHeartbeatEnabled'];
+    const restoredFields = ['instructionsMarkdown', 'adapter', 'model', 'budgetMonthlyCents', 'webhookUrl', 'heartbeatCron', 'autoHeartbeatEnabled', 'skillIds'];
     for (const field of restoredFields) {
       if (snapshot[field] !== undefined) req.agent[field] = snapshot[field];
     }
@@ -381,6 +403,109 @@ router.post('/:agentId/invoke', async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to queue agent heartbeat', details: err.message });
+  }
+});
+
+router.get('/:agentId/api-keys', async (req, res) => {
+  try {
+    const keys = await AgentApiKey.find({
+      agentId: req.agent._id,
+      companyId: req.agent.companyId,
+    })
+      .select('-tokenHash')
+      .sort({ createdAt: -1 })
+      .lean();
+    return res.status(200).json({ apiKeys: keys });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to load agent API keys', details: err.message });
+  }
+});
+
+router.post('/:agentId/api-keys', async (req, res) => {
+  try {
+    const { label = 'External Agent Key', scopes } = req.body;
+    if (typeof label !== 'string' || !label.trim() || label.trim().length > 100) {
+      return res.status(400).json({ error: 'API key label must be 1-100 characters' });
+    }
+
+    const rawToken = `fgk_${crypto.randomBytes(24).toString('hex')}`;
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const maskedPreview = `fgk_••••${rawToken.slice(-4)}`;
+
+    const apiKey = await AgentApiKey.create({
+      companyId: req.agent.companyId,
+      agentId: req.agent._id,
+      label: label.trim(),
+      tokenHash,
+      maskedPreview,
+      scopes: Array.isArray(scopes) && scopes.length > 0
+        ? scopes.map((s) => String(s))
+        : ['issues:read', 'issues:write', 'comments:write', 'mcp'],
+      createdByUserId: req.user._id,
+    });
+
+    await recordActivity({
+      companyId: req.agent.companyId,
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'create_agent_api_key',
+      entityType: 'AgentApiKey',
+      entityId: apiKey._id,
+      details: { agentId: req.agent._id, label: apiKey.label, maskedPreview },
+      ip: req.ip || '',
+    });
+
+    return res.status(201).json({
+      apiKey: {
+        _id: apiKey._id.toString(),
+        companyId: apiKey.companyId.toString(),
+        agentId: apiKey.agentId.toString(),
+        label: apiKey.label,
+        maskedPreview: apiKey.maskedPreview,
+        scopes: apiKey.scopes,
+        createdAt: apiKey.createdAt,
+      },
+      rawToken,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to generate agent API key', details: err.message });
+  }
+});
+
+router.delete('/:agentId/api-keys/:keyId', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.keyId)) {
+      return res.status(400).json({ error: 'Invalid API key ID format' });
+    }
+    const keyDoc = await AgentApiKey.findOneAndUpdate(
+      {
+        _id: req.params.keyId,
+        agentId: req.agent._id,
+        companyId: req.agent.companyId,
+        revokedAt: null,
+      },
+      { $set: { revokedAt: new Date() } },
+      { new: true }
+    ).select('-tokenHash');
+
+    if (!keyDoc) {
+      return res.status(404).json({ error: 'Active API key not found' });
+    }
+
+    await recordActivity({
+      companyId: req.agent.companyId,
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'revoke_agent_api_key',
+      entityType: 'AgentApiKey',
+      entityId: keyDoc._id,
+      details: { agentId: req.agent._id, label: keyDoc.label },
+      ip: req.ip || '',
+    });
+
+    return res.status(200).json({ apiKey: keyDoc });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to revoke agent API key', details: err.message });
   }
 });
 

@@ -47,7 +47,12 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
     const result = await callWebhook({
       webhookUrl,
       secretKey: secret,
-      payload: { agentId: agent._id, messages }
+      payload: {
+        agentId: agent._id,
+        companyId: companyId ? companyId.toString() : undefined,
+        callbackPaths: { mcp: '/api/mcp' },
+        messages,
+      }
     });
     return {
       ...result,

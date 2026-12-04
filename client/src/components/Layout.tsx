@@ -18,11 +18,16 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  BookOpen,
   Building2,
+  CalendarClock,
   Check,
   CheckSquare,
   ChevronDown,
+  DollarSign,
+  FolderGit2,
   GitBranch,
+  Inbox,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -31,6 +36,7 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
+  Target,
   Wifi,
 } from 'lucide-react';
 import { apiPost, checkBackendHealth } from '../lib/api';
@@ -40,8 +46,14 @@ import { useToast } from './ToastProvider';
 
 export type AppRoute =
   | 'dashboard'
+  | 'inbox'
   | 'org-chart'
+  | 'goals'
+  | 'projects'
   | 'issues'
+  | 'routines'
+  | 'skills'
+  | 'costs'
   | 'approvals'
   | 'audit'
   | 'settings';
@@ -56,6 +68,7 @@ interface LayoutProps {
   route: string;
   onNavigate: (nextRoute: AppRoute) => void;
   pendingApprovalsCount: number;
+  inboxCount?: number;
   onLogout: () => void;
   children: ReactNode;
 }
@@ -70,6 +83,7 @@ export default function Layout({
   route,
   onNavigate,
   pendingApprovalsCount,
+  inboxCount = 0,
   onLogout,
   children,
 }: LayoutProps) {
@@ -199,8 +213,14 @@ export default function Layout({
     count?: number;
   }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'inbox', label: 'Inbox', icon: Inbox, count: inboxCount },
     { id: 'org-chart', label: 'Org Chart', icon: GitBranch },
+    { id: 'goals', label: 'Goals', icon: Target },
+    { id: 'projects', label: 'Projects', icon: FolderGit2 },
     { id: 'issues', label: 'Issues Board', icon: CheckSquare },
+    { id: 'routines', label: 'Routines', icon: CalendarClock },
+    { id: 'skills', label: 'Skills', icon: BookOpen },
+    { id: 'costs', label: 'Costs', icon: DollarSign },
     {
       id: 'approvals',
       label: 'Approvals',
@@ -316,7 +336,7 @@ export default function Layout({
           </div>
 
           {/* Navigation Links */}
-          <nav className="mt-4 flex flex-1 flex-col space-y-1">
+          <nav className="mt-4 flex flex-1 flex-col space-y-1 overflow-y-auto pr-1">
             {navItems.map(({ id, label, icon: Icon, count }) => (
               <button
                 key={id}

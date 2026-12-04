@@ -1,4 +1,5 @@
-const { Agent } = require('../models');
+const { Agent, Issue, Routine } = require('../models');
+const { allocateIssueKey } = require('../utils/issueKey');
 const { enqueueWakeup } = require('./wakeupQueue');
 
 const CRON_SCHEDULER_INTERVAL_MS = 30 * 1000;
@@ -114,7 +115,55 @@ function matchesCronExpression(expr, date = new Date()) {
 }
 
 /**
- * Evaluates all idle agents with autoHeartbeatEnabled=true and enqueues matching 'cron' wakeups
+ * Creates a ticket from a Routine definition and queues a wakeup for its assigned agent.
+ */
+async function triggerRoutineExecution(routine, { now = new Date(), triggerType = 'schedule', skipClaimUpdate = false } = {}) {
+  const agent = await Agent.findOne({ _id: routine.agentId, companyId: routine.companyId });
+  if (!agent || ['paused', 'terminated', 'budget_stopped'].includes(agent.status)) {
+    throw new Error(`Assigned agent is unavailable (${agent?.status || 'missing'})`);
+  }
+
+  const keyInfo = await allocateIssueKey(routine.companyId);
+  const issue = await Issue.create({
+    companyId: routine.companyId,
+    issueNumber: keyInfo.issueNumber,
+    issueKey: keyInfo.issueKey,
+    title: `[Routine] ${routine.name}`,
+    description: routine.promptTemplate,
+    priority: routine.priority || 'medium',
+    status: 'todo',
+    assigneeAgentId: agent._id,
+    projectId: routine.projectId || null,
+    goalId: routine.goalId || null,
+  });
+
+  const updateSet = { lastIssueId: issue._id };
+  if (!skipClaimUpdate) updateSet.lastRunAt = now;
+
+  const updatedRoutine = await Routine.findByIdAndUpdate(
+    routine._id,
+    { $set: updateSet },
+    { new: true }
+  );
+
+  const wakeupResult = await enqueueWakeup({
+    companyId: routine.companyId,
+    agentId: agent._id,
+    triggerType,
+    targetIssueId: issue._id,
+    payload: {
+      issueId: issue._id,
+      routineId: routine._id,
+      routineName: routine.name,
+    },
+  });
+
+  return { routine: updatedRoutine || routine, issue, wakeup: wakeupResult.wakeup };
+}
+
+/**
+ * Evaluates all idle agents with autoHeartbeatEnabled=true and enabled Routines,
+ * enqueuing matching 'cron' / 'schedule' wakeups once per minute.
  */
 async function evaluateScheduledHeartbeats(now = new Date()) {
   const minuteStart = new Date(now);
@@ -153,6 +202,33 @@ async function evaluateScheduledHeartbeats(now = new Date()) {
     enqueuedCount += 1;
   }
 
+  const routines = await Routine.find({ enabled: true });
+  for (const routine of routines) {
+    if (!matchesCronExpression(routine.cronExpression, now)) continue;
+
+    const claimedRoutine = await Routine.findOneAndUpdate(
+      {
+        _id: routine._id,
+        enabled: true,
+        $or: [{ lastRunAt: null }, { lastRunAt: { $lt: minuteStart } }],
+      },
+      { $set: { lastRunAt: minuteStart } },
+      { new: true }
+    );
+    if (!claimedRoutine) continue;
+
+    try {
+      await triggerRoutineExecution(claimedRoutine, {
+        now: minuteStart,
+        triggerType: 'schedule',
+        skipClaimUpdate: true,
+      });
+      enqueuedCount += 1;
+    } catch {
+      // Agent unavailable during scheduled window
+    }
+  }
+
   return enqueuedCount;
 }
 
@@ -182,6 +258,7 @@ module.exports = {
   isValidCronExpression,
   matchesCronExpression,
   evaluateScheduledHeartbeats,
+  triggerRoutineExecution,
   startCronScheduler,
   stopCronScheduler,
 };

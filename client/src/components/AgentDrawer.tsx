@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, Save, X } from 'lucide-react';
-import type { Agent } from '../types/models';
-import { apiGet, apiPatch, apiPost } from '../lib/api';
+import { BookOpen, Copy, KeyRound, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import type { Agent, AgentApiKeyItem, Skill } from '../types/models';
+import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 
 interface AgentDrawerProps {
   agent: Agent;
@@ -10,11 +10,16 @@ interface AgentDrawerProps {
 }
 
 export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerProps) {
-  const [tab, setTab] = useState<'instructions' | 'history' | 'budget'>('instructions');
+  const [tab, setTab] = useState<'instructions' | 'history' | 'budget' | 'skills'>('instructions');
   const [draft, setDraft] = useState(agent.instructionsMarkdown);
   const [budget, setBudget] = useState(agent.budgetMonthlyCents);
   const [heartbeatCron, setHeartbeatCron] = useState(agent.adapterConfig.heartbeatCron || '0 * * * *');
   const [autoHeartbeatEnabled, setAutoHeartbeatEnabled] = useState(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(agent.skillIds || []);
+  const [companySkills, setCompanySkills] = useState<Skill[]>([]);
+  const [apiKeys, setApiKeys] = useState<AgentApiKeyItem[]>([]);
+  const [newKeyLabel, setNewKeyLabel] = useState('External MCP Client');
+  const [revealedToken, setRevealedToken] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [revisions, setRevisions] = useState<Array<{ _id: string; changedKeys: string[]; createdAt: string }>>([]);
@@ -24,6 +29,8 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
     setBudget(agent.budgetMonthlyCents);
     setHeartbeatCron(agent.adapterConfig.heartbeatCron || '0 * * * *');
     setAutoHeartbeatEnabled(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
+    setSelectedSkillIds(agent.skillIds || []);
+    setRevealedToken('');
     setErrorMessage('');
   }, [agent]);
 
@@ -34,6 +41,14 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
         .catch(() => setRevisions([
           { _id: 'rev_initial', changedKeys: ['instructionsMarkdown', 'adapterType'], createdAt: agent.updatedAt },
         ]));
+    }
+    if (tab === 'skills') {
+      apiGet<{ skills: Skill[] }>(`/api/companies/${agent.companyId}/skills`)
+        .then((res) => setCompanySkills(res.skills || []))
+        .catch(() => setCompanySkills([]));
+      apiGet<{ apiKeys: AgentApiKeyItem[] }>(`/api/agents/${agent._id}/api-keys`)
+        .then((res) => setApiKeys(res.apiKeys || []))
+        .catch(() => setApiKeys([]));
     }
   }, [tab, agent]);
 
@@ -60,12 +75,43 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
         budgetMonthlyCents: budget,
         heartbeatCron,
         autoHeartbeatEnabled,
+        skillIds: selectedSkillIds,
       });
       onUpdated(updated);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to save agent changes.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const toggleSkill = (skillId: string) => {
+    setSelectedSkillIds((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
+    );
+  };
+
+  const generateApiKey = async () => {
+    setErrorMessage('');
+    try {
+      const res = await apiPost<{ apiKey: AgentApiKeyItem; rawToken: string }>(
+        `/api/agents/${agent._id}/api-keys`,
+        { label: newKeyLabel.trim() || 'External Agent Key' },
+      );
+      setRevealedToken(res.rawToken);
+      setApiKeys((prev) => [res.apiKey, ...prev]);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to generate API key.');
+    }
+  };
+
+  const revokeApiKey = async (keyId: string) => {
+    setErrorMessage('');
+    try {
+      const res = await apiDelete<{ apiKey: AgentApiKeyItem }>(`/api/agents/${agent._id}/api-keys/${keyId}`);
+      setApiKeys((prev) => prev.map((k) => (k._id === keyId ? res.apiKey : k)));
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to revoke API key.');
     }
   };
 
@@ -80,14 +126,14 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
       </header>
 
       <div className="flex border-b border-zinc-800 px-5">
-        {(['instructions', 'history', 'budget'] as const).map((item) => (
+        {(['instructions', 'history', 'budget', 'skills'] as const).map((item) => (
           <button
             key={item}
             type="button"
             onClick={() => setTab(item)}
-            className={`border-b-2 px-4 py-3 text-xs capitalize ${tab === item ? 'border-violet-500 text-violet-300' : 'border-transparent text-zinc-500'}`}
+            className={`border-b-2 px-3 py-3 text-xs capitalize ${tab === item ? 'border-violet-500 text-violet-300' : 'border-transparent text-zinc-500'}`}
           >
-            {item === 'budget' ? 'Budget & Schedule' : item}
+            {item === 'budget' ? 'Budget & Cron' : item === 'skills' ? 'Skills & MCP' : item}
           </button>
         ))}
       </div>
@@ -133,6 +179,114 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
                 className="h-4 w-4 accent-violet-600"
               />
             </label>
+          </div>
+        )}
+        {tab === 'skills' && (
+          <div className="space-y-6">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                <BookOpen className="h-4 w-4 text-violet-400" />
+                Attached Skills
+              </div>
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Selected skills inject into this agent&apos;s heartbeat prompt (click Save changes below to persist).
+              </p>
+              <div className="mt-3 space-y-2">
+                {companySkills.length === 0 ? (
+                  <p className="text-xs text-zinc-500">No workspace skills defined yet. Add some under Skills in the sidebar.</p>
+                ) : (
+                  companySkills.map((skill) => (
+                    <label
+                      key={skill._id}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-xs"
+                    >
+                      <div>
+                        <p className="font-medium text-zinc-200">
+                          {skill.name} <span className="font-mono text-[10px] text-zinc-500">v{skill.version}</span>
+                        </p>
+                        <p className="text-[11px] text-zinc-500">{skill.category}</p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={selectedSkillIds.includes(skill._id)}
+                        onChange={() => toggleSkill(skill._id)}
+                        className="h-4 w-4 accent-violet-600"
+                      />
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-zinc-800 pt-5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                <KeyRound className="h-4 w-4 text-cyan-400" />
+                External Agent / MCP API Keys
+              </div>
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Authenticate external coding agents or webhooks against <code className="text-cyan-300">POST /api/mcp</code>.
+              </p>
+
+              <div className="mt-3 flex gap-2">
+                <input
+                  value={newKeyLabel}
+                  onChange={(e) => setNewKeyLabel(e.target.value)}
+                  placeholder="Key label"
+                  className="flex-1 rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => void generateApiKey()}
+                  className="inline-flex items-center gap-1 rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-cyan-600"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Generate Key
+                </button>
+              </div>
+
+              {revealedToken && (
+                <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-950/30 p-3 text-xs">
+                  <p className="font-medium text-emerald-300">Copy token now (shown once):</p>
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <code className="break-all font-mono text-[11px] text-emerald-200">{revealedToken}</code>
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard.writeText(revealedToken)}
+                      className="shrink-0 rounded border border-emerald-700 p-1 text-emerald-300 hover:bg-emerald-900/50"
+                      title="Copy token"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-3 space-y-2">
+                {apiKeys.map((k) => (
+                  <div
+                    key={k._id}
+                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <p className="font-medium text-zinc-200">{k.label}</p>
+                      <p className="font-mono text-[11px] text-zinc-500">
+                        {k.maskedPreview} {k.revokedAt ? '• Revoked' : ''}
+                      </p>
+                    </div>
+                    {!k.revokedAt && (
+                      <button
+                        type="button"
+                        onClick={() => void revokeApiKey(k._id)}
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-red-300"
+                        title="Revoke key"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
         {errorMessage && (

@@ -1,4 +1,5 @@
 const { Issue } = require('../models');
+const { getUnfinishedBlockers } = require('./issueDependencyService');
 
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5-minute atomic checkout lease
 
@@ -14,6 +15,23 @@ const LEASE_DURATION_MS = 5 * 60 * 1000; // 5-minute atomic checkout lease
  * @returns {Promise<{ success: boolean, issue?: Object, conflict?: boolean }>}
  */
 async function checkoutIssue({ companyId, issueId, agentId, runId }) {
+  const existingIssue = await Issue.findOne({ _id: issueId, companyId }).select('blockedBy');
+  if (existingIssue && Array.isArray(existingIssue.blockedBy) && existingIssue.blockedBy.length > 0) {
+    const blockers = await getUnfinishedBlockers({
+      companyId,
+      blockedByIds: existingIssue.blockedBy,
+    });
+    if (blockers.length > 0) {
+      return {
+        success: false,
+        conflict: true,
+        blocked: true,
+        blockers,
+        error: `Ticket is blocked by unfinished dependency: ${blockers.map((b) => b.issueKey || b._id).join(', ')} (409 Conflict)`,
+      };
+    }
+  }
+
   const now = new Date();
   const leaseExpiration = new Date(now.getTime() + LEASE_DURATION_MS);
 

@@ -11,6 +11,11 @@ const issueRoutes = require('./routes/issues');
 const agentRoutes = require('./routes/agents');
 const approvalRoutes = require('./routes/approvals');
 const budgetIncidentRoutes = require('./routes/budgetIncidents');
+const projectRoutes = require('./routes/projects');
+const skillRoutes = require('./routes/skills');
+const routineRoutes = require('./routes/routines');
+const inboxRoutes = require('./routes/inbox');
+const mcpRoutes = require('./routes/mcp');
 const { auditLogMiddleware } = require('./middleware/auditLog');
 
 const app = express();
@@ -70,6 +75,11 @@ app.use('/api/approvals', approvalRoutes);
 app.use('/api/budget-incidents', budgetIncidentRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/runs', runRoutes);
+app.use('/api/mcp', mcpRoutes);
+app.use('/api', projectRoutes);
+app.use('/api', skillRoutes);
+app.use('/api', routineRoutes);
+app.use('/api', inboxRoutes);
 app.use('/api', issueRoutes);
 
 // Catch 404 for undefined routes

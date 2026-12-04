@@ -6,6 +6,12 @@ import ApprovalsPage from './pages/ApprovalsPage';
 import SettingsPage from './pages/SettingsPage';
 import AuditLogPage from './pages/AuditLogPage';
 import Dashboard from './pages/Dashboard';
+import InboxPage from './pages/InboxPage';
+import GoalsPage from './pages/GoalsPage';
+import ProjectsPage from './pages/ProjectsPage';
+import RoutinesPage from './pages/RoutinesPage';
+import SkillsPage from './pages/SkillsPage';
+import CostsPage from './pages/CostsPage';
 import AuthPage from './pages/AuthPage';
 import Layout, { type AppRoute } from './components/Layout';
 import WorkspaceOnboarding from './components/WorkspaceOnboarding';
@@ -21,8 +27,14 @@ const queryClient = new QueryClient({
 
 const VALID_ROUTES: AppRoute[] = [
   'dashboard',
+  'inbox',
   'org-chart',
+  'goals',
+  'projects',
   'issues',
+  'routines',
+  'skills',
+  'costs',
   'approvals',
   'audit',
   'settings',
@@ -56,6 +68,7 @@ export default function App() {
   });
   const [route, setRoute] = useState<AppRoute>(parseHashRoute);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [inboxCount, setInboxCount] = useState(0);
 
   const handleSelectCompany = useCallback((companyId: string) => {
     if (companyId) {
@@ -144,6 +157,12 @@ export default function App() {
           setPendingApprovalsCount(pending);
         })
         .catch(() => setPendingApprovalsCount(0));
+
+      apiGet<{ summary?: { total?: number } }>(
+        `/api/companies/${activeCompanyId}/inbox`,
+      )
+        .then((res) => setInboxCount(res.summary?.total ?? 0))
+        .catch(() => setInboxCount(0));
     };
 
     fetchPending();
@@ -204,6 +223,7 @@ export default function App() {
           route={route}
           onNavigate={navigate}
           pendingApprovalsCount={pendingApprovalsCount}
+          inboxCount={inboxCount}
           onLogout={handleLogout}
         >
           {companiesLoading && !activeCompanyId ? (
@@ -218,7 +238,13 @@ export default function App() {
           ) : (
             <>
               {route === 'dashboard' && <Dashboard companyId={activeCompanyId} />}
+              {route === 'inbox' && <InboxPage companyId={activeCompanyId} />}
               {route === 'org-chart' && <OrgChart companyId={activeCompanyId} />}
+              {route === 'goals' && <GoalsPage companyId={activeCompanyId} />}
+              {route === 'projects' && <ProjectsPage companyId={activeCompanyId} />}
+              {route === 'routines' && <RoutinesPage companyId={activeCompanyId} />}
+              {route === 'skills' && <SkillsPage companyId={activeCompanyId} />}
+              {route === 'costs' && <CostsPage companyId={activeCompanyId} />}
               {route === 'approvals' && <ApprovalsPage companyId={activeCompanyId} />}
               {route === 'settings' && <SettingsPage companyId={activeCompanyId} />}
               {route === 'audit' && <AuditLogPage companyId={activeCompanyId} />}

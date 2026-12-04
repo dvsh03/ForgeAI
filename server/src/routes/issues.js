@@ -1,8 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
-const { Issue, IssueComment, Agent, Goal } = require('../models');
+const { Issue, IssueComment, Agent, Goal, Project } = require('../models');
 const { checkoutIssue } = require('../services/issueLockService');
+const {
+  getUnfinishedBlockers,
+  validateBlockedByDAG,
+  notifyUnblockedDependents,
+} = require('../services/issueDependencyService');
 const { allocateIssueKey } = require('../utils/issueKey');
 const { callGemini } = require('../adapters/geminiAdapter');
 const { enqueueWakeup } = require('../services/wakeupQueue');
@@ -42,9 +47,29 @@ router.get('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
 // ── POST /api/companies/:cid/issues ─────────────────────────
 router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
   try {
-    const { title, description, priority, status, assigneeAgentId, goalId, acceptanceCriteria } = req.body;
+    const { title, description, priority, status, assigneeAgentId, goalId, projectId, blockedBy, acceptanceCriteria } = req.body;
 
     const companyId = req.company._id;
+
+    let resolvedProjectId = null;
+    if (projectId) {
+      if (!mongoose.Types.ObjectId.isValid(projectId)) {
+        return res.status(400).json({ error: 'Invalid project ID format' });
+      }
+      const project = await Project.findOne({ _id: projectId, companyId });
+      if (!project) return res.status(400).json({ error: 'Project must belong to this company' });
+      resolvedProjectId = project._id;
+    }
+
+    let resolvedBlockedBy = [];
+    if (blockedBy !== undefined) {
+      const dag = await validateBlockedByDAG({ companyId, blockedBy });
+      if (!dag.valid) {
+        return res.status(400).json({ error: dag.error });
+      }
+      resolvedBlockedBy = dag.ids;
+    }
+
     let keyInfo = { issueNumber: 1, issueKey: `PAP-${Date.now().toString().slice(-4)}` };
 
     try {
@@ -64,21 +89,29 @@ router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => 
       status: status || 'todo',
       assigneeAgentId: assigneeAgentId && mongoose.Types.ObjectId.isValid(assigneeAgentId) ? assigneeAgentId : null,
       goalId: goalId && mongoose.Types.ObjectId.isValid(goalId) ? goalId : null,
+      projectId: resolvedProjectId,
+      blockedBy: resolvedBlockedBy,
       acceptanceCriteria: Array.isArray(acceptanceCriteria)
         ? acceptanceCriteria.map((c, i) => ({ id: `crit_${i + 1}`, text: c.text || c, completed: !!c.completed }))
         : [],
     });
 
-    // If an agent is assigned, enqueue wakeup trigger
+    // If an agent is assigned and no unfinished blockers exist, enqueue wakeup trigger
     if (issue.assigneeAgentId) {
       try {
-        await enqueueWakeup({
+        const blockers = await getUnfinishedBlockers({
           companyId,
-          agentId: issue.assigneeAgentId,
-          triggerType: 'assignment',
-          targetIssueId: issue._id,
-          payload: { issueId: issue._id },
+          blockedByIds: issue.blockedBy,
         });
+        if (blockers.length === 0) {
+          await enqueueWakeup({
+            companyId,
+            agentId: issue.assigneeAgentId,
+            triggerType: 'assignment',
+            targetIssueId: issue._id,
+            payload: { issueId: issue._id },
+          });
+        }
       } catch (qErr) {
         // non-blocking
       }
@@ -122,7 +155,7 @@ router.get('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
 router.post('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
   try {
     const companyId = req.company ? req.company._id : req.params.cid;
-    const { title, description = '', status = 'active', targetDate = null } = req.body;
+    const { title, description = '', status = 'active', targetDate = null, parentGoalId = null } = req.body;
 
     if (typeof title !== 'string' || !title.trim() || title.trim().length > 200) {
       return res.status(400).json({ error: 'Goal title is required (max 200 characters)' });
@@ -130,8 +163,20 @@ router.post('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
     if (typeof description !== 'string' || description.length > 2000) {
       return res.status(400).json({ error: 'Goal description cannot exceed 2000 characters' });
     }
-    if (!['active', 'completed', 'paused'].includes(status)) {
+    if (!['active', 'completed', 'paused', 'archived'].includes(status)) {
       return res.status(400).json({ error: 'Invalid goal status' });
+    }
+
+    let resolvedParentGoalId = null;
+    if (parentGoalId) {
+      if (!mongoose.Types.ObjectId.isValid(parentGoalId)) {
+        return res.status(400).json({ error: 'Invalid parentGoalId format' });
+      }
+      const parentGoal = await Goal.findOne({ _id: parentGoalId, companyId });
+      if (!parentGoal) {
+        return res.status(400).json({ error: 'Parent goal must belong to this company' });
+      }
+      resolvedParentGoalId = parentGoal._id;
     }
 
     let parsedTargetDate = null;
@@ -144,6 +189,7 @@ router.post('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
 
     const goal = await Goal.create({
       companyId,
+      parentGoalId: resolvedParentGoalId,
       title: title.trim(),
       description: description.trim(),
       status,
@@ -157,6 +203,85 @@ router.post('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
   }
 });
 
+// ── PATCH /api/goals/:id ─────────────────────────────────────
+router.patch('/goals/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ error: 'Goal not found' });
+    }
+    const goal = await Goal.findById(req.params.id);
+    if (!goal) return res.status(404).json({ error: 'Goal not found' });
+    req.companyId = goal.companyId;
+    req.params.cid = goal.companyId.toString();
+
+    return requireCompanyMember(req, res, async () => {
+      const { title, description, status, targetDate, parentGoalId } = req.body;
+      if (title !== undefined) {
+        if (typeof title !== 'string' || !title.trim() || title.trim().length > 200) {
+          return res.status(400).json({ error: 'Goal title is required (max 200 characters)' });
+        }
+        goal.title = title.trim();
+      }
+      if (description !== undefined) {
+        if (typeof description !== 'string' || description.length > 2000) {
+          return res.status(400).json({ error: 'Goal description cannot exceed 2000 characters' });
+        }
+        goal.description = description.trim();
+      }
+      if (status !== undefined) {
+        if (!['active', 'completed', 'paused', 'archived'].includes(status)) {
+          return res.status(400).json({ error: 'Invalid goal status' });
+        }
+        goal.status = status;
+      }
+      if (targetDate !== undefined) {
+        goal.targetDate = targetDate ? new Date(targetDate) : null;
+      }
+      if (parentGoalId !== undefined) {
+        if (!parentGoalId) {
+          goal.parentGoalId = null;
+        } else {
+          if (!mongoose.Types.ObjectId.isValid(parentGoalId) || String(parentGoalId) === goal._id.toString()) {
+            return res.status(400).json({ error: 'Invalid parentGoalId' });
+          }
+          const parentGoal = await Goal.findOne({ _id: parentGoalId, companyId: goal.companyId });
+          if (!parentGoal) return res.status(400).json({ error: 'Parent goal must belong to this company' });
+          goal.parentGoalId = parentGoal._id;
+        }
+      }
+      await goal.save();
+      return res.status(200).json(goal);
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ── DELETE /api/goals/:id ────────────────────────────────────
+router.delete('/goals/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ error: 'Goal not found' });
+    }
+    const goal = await Goal.findById(req.params.id);
+    if (!goal) return res.status(404).json({ error: 'Goal not found' });
+    req.companyId = goal.companyId;
+    req.params.cid = goal.companyId.toString();
+
+    return requireCompanyMember(req, res, async () => {
+      await Promise.all([
+        Issue.updateMany({ companyId: goal.companyId, goalId: goal._id }, { $set: { goalId: null } }),
+        Project.updateMany({ companyId: goal.companyId, goalId: goal._id }, { $set: { goalId: null } }),
+        Goal.updateMany({ companyId: goal.companyId, parentGoalId: goal._id }, { $set: { parentGoalId: null } }),
+      ]);
+      await goal.deleteOne();
+      return res.status(200).json({ deleted: true, goalId: req.params.id });
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // ── GET /api/issues/:id ─────────────────────────────────────
 router.get('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
   res.json(req.issue);
@@ -167,7 +292,51 @@ router.patch('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
   try {
     const { id } = req.params;
     const previousAssigneeId = req.issue.assigneeAgentId ? req.issue.assigneeAgentId.toString() : null;
+    const previousStatus = req.issue.status;
     const { companyId: _ignoreCompanyId, _id: _ignoreId, issueNumber: _ignoreNum, issueKey: _ignoreKey, ...safeUpdates } = req.body;
+
+    if (safeUpdates.projectId !== undefined) {
+      if (!safeUpdates.projectId) {
+        safeUpdates.projectId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(safeUpdates.projectId)) {
+          return res.status(400).json({ error: 'Invalid project ID format' });
+        }
+        const project = await Project.findOne({ _id: safeUpdates.projectId, companyId: req.issue.companyId });
+        if (!project) return res.status(400).json({ error: 'Project must belong to this company' });
+      }
+    }
+
+    if (safeUpdates.blockedBy !== undefined) {
+      const dag = await validateBlockedByDAG({
+        companyId: req.issue.companyId,
+        issueId: id,
+        blockedBy: safeUpdates.blockedBy,
+      });
+      if (!dag.valid) {
+        return res.status(400).json({ error: dag.error });
+      }
+      safeUpdates.blockedBy = dag.ids;
+    }
+
+    const effectiveBlockedBy = safeUpdates.blockedBy !== undefined ? safeUpdates.blockedBy : req.issue.blockedBy;
+    if (
+      safeUpdates.status === 'in_progress' &&
+      previousStatus !== 'in_progress' &&
+      Array.isArray(effectiveBlockedBy) &&
+      effectiveBlockedBy.length > 0
+    ) {
+      const blockers = await getUnfinishedBlockers({
+        companyId: req.issue.companyId,
+        blockedByIds: effectiveBlockedBy,
+      });
+      if (blockers.length > 0) {
+        return res.status(409).json({
+          error: `Issue is blocked by unfinished dependency: ${blockers.map((b) => b.issueKey || b._id).join(', ')}`,
+          blockers,
+        });
+      }
+    }
 
     if (
       safeUpdates.status === 'done' &&
@@ -186,18 +355,28 @@ router.patch('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
     );
     if (!updated) return res.status(404).json({ error: 'Issue not found' });
 
+    if (updated.status === 'done' && previousStatus !== 'done') {
+      await notifyUnblockedDependents(updated).catch(() => {});
+    }
+
     if (
       updated.assigneeAgentId &&
       updated.assigneeAgentId.toString() !== previousAssigneeId
     ) {
       try {
-        await enqueueWakeup({
+        const blockers = await getUnfinishedBlockers({
           companyId: updated.companyId,
-          agentId: updated.assigneeAgentId,
-          triggerType: 'assignment',
-          targetIssueId: updated._id,
-          payload: { issueId: updated._id },
+          blockedByIds: updated.blockedBy,
         });
+        if (blockers.length === 0) {
+          await enqueueWakeup({
+            companyId: updated.companyId,
+            agentId: updated.assigneeAgentId,
+            triggerType: 'assignment',
+            targetIssueId: updated._id,
+            payload: { issueId: updated._id },
+          });
+        }
       } catch (qErr) {
         // non-blocking
       }
@@ -222,6 +401,12 @@ router.post('/issues/:id/checkout', loadIssueAndRequireMember, async (req, res) 
       runId,
     });
     if (result.conflict) {
+      if (result.blocked) {
+        return res.status(409).json({
+          error: result.error,
+          blockers: result.blockers || [],
+        });
+      }
       const current = await Issue.findById(id).select('lockedByRunId');
       return res.status(409).json({
         error: 'Issue locked by another run',
@@ -255,6 +440,10 @@ router.post('/issues/:id/qa-review', loadIssueAndRequireMember, async (req, res)
         content: commentText,
         body: commentText,
       });
+    }
+
+    if (passed && updated) {
+      await notifyUnblockedDependents(updated).catch(() => {});
     }
 
     // If QA review failed, wake up the assigned worker to address issues

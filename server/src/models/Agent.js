@@ -71,6 +71,12 @@ const agentSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    skillIds: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Skill',
+      },
+    ],
     budgetMonthlyCents: {
       type: Number,
       default: 2500, // $25.00
