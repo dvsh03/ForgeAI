@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import IssuesBoard from './pages/IssuesBoard';
 import OrgChart from './pages/OrgChart';
@@ -8,8 +8,10 @@ import AuditLogPage from './pages/AuditLogPage';
 import Dashboard from './pages/Dashboard';
 import AuthPage from './pages/AuthPage';
 import Layout, { type AppRoute } from './components/Layout';
+import WorkspaceOnboarding from './components/WorkspaceOnboarding';
 import { ToastProvider } from './components/ToastProvider';
 import { apiGet } from './lib/api';
+import type { Company } from './types/models';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -35,6 +37,7 @@ function parseHashRoute(): AppRoute {
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<{
+    id?: string;
     name: string;
     email: string;
   } | null>(() => {
@@ -46,21 +49,34 @@ export default function App() {
     }
   });
 
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [companiesLoading, setCompaniesLoading] = useState<boolean>(Boolean(currentUser));
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => {
-    return localStorage.getItem('activeCompanyId') || 'demo_company_1';
+    return localStorage.getItem('activeCompanyId') || '';
   });
   const [route, setRoute] = useState<AppRoute>(parseHashRoute);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
-  const handleSelectCompany = (companyId: string) => {
-    localStorage.setItem('activeCompanyId', companyId);
+  const handleSelectCompany = useCallback((companyId: string) => {
+    if (companyId) {
+      localStorage.setItem('activeCompanyId', companyId);
+    } else {
+      localStorage.removeItem('activeCompanyId');
+    }
     setActiveCompanyId(companyId);
-  };
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => setRoute(parseHashRoute());
     window.addEventListener('hashchange', onHashChange);
-    const handleAuthLogout = () => setCurrentUser(null);
+    const handleAuthLogout = () => {
+      localStorage.removeItem('activeCompanyId');
+      queryClient.clear();
+      setCompanies([]);
+      setActiveCompanyId('');
+      setPendingApprovalsCount(0);
+      setCurrentUser(null);
+    };
     window.addEventListener('auth:logout', handleAuthLogout);
     return () => {
       window.removeEventListener('hashchange', onHashChange);
@@ -68,21 +84,68 @@ export default function App() {
     };
   }, []);
 
+  // Load strictly the authenticated user's own companies whenever currentUser changes
   useEffect(() => {
-    const fetchPending = () => {
-      if (currentUser) {
-        apiGet<{ approvals?: Array<{ status: string }> }>(
-          `/api/companies/${activeCompanyId}/approvals`,
-        )
-          .then((res) => {
-            const pending = (res.approvals || []).filter(
-              (a) => a.status === 'pending',
-            ).length;
-            setPendingApprovalsCount(pending);
-          })
-          .catch(() => setPendingApprovalsCount(0));
-      }
+    if (!currentUser) {
+      setCompanies([]);
+      setCompaniesLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCompaniesLoading(true);
+
+    apiGet<Company[] | { companies: Company[] }>('/api/companies')
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res) ? res : res.companies || [];
+        setCompanies(list);
+
+        const savedId = localStorage.getItem('activeCompanyId') || '';
+        if (savedId && list.some((c) => c._id === savedId)) {
+          setActiveCompanyId(savedId);
+        } else if (list.length > 0) {
+          localStorage.setItem('activeCompanyId', list[0]._id);
+          setActiveCompanyId(list[0]._id);
+        } else {
+          localStorage.removeItem('activeCompanyId');
+          setActiveCompanyId('');
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCompanies([]);
+        localStorage.removeItem('activeCompanyId');
+        setActiveCompanyId('');
+      })
+      .finally(() => {
+        if (!cancelled) setCompaniesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
     };
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!currentUser || !activeCompanyId) {
+      setPendingApprovalsCount(0);
+      return;
+    }
+
+    const fetchPending = () => {
+      apiGet<{ approvals?: Array<{ status: string }> }>(
+        `/api/companies/${activeCompanyId}/approvals`,
+      )
+        .then((res) => {
+          const pending = (res.approvals || []).filter(
+            (a) => a.status === 'pending',
+          ).length;
+          setPendingApprovalsCount(pending);
+        })
+        .catch(() => setPendingApprovalsCount(0));
+    };
+
     fetchPending();
     const interval = setInterval(fetchPending, 5000);
     return () => clearInterval(interval);
@@ -92,17 +155,38 @@ export default function App() {
     window.location.hash = `/${nextRoute}`;
   };
 
+  const handleAuthSuccess = (user: { id?: string; name: string; email: string }) => {
+    localStorage.removeItem('activeCompanyId');
+    queryClient.clear();
+    setCompanies([]);
+    setActiveCompanyId('');
+    setPendingApprovalsCount(0);
+    setCompaniesLoading(true);
+    setCurrentUser(user);
+  };
+
   const handleLogout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
+    localStorage.removeItem('activeCompanyId');
+    queryClient.clear();
+    setCompanies([]);
+    setActiveCompanyId('');
+    setPendingApprovalsCount(0);
     setCurrentUser(null);
+  };
+
+  const handleCompanyCreated = (company: Company) => {
+    setCompanies((prev) => [company, ...prev.filter((c) => c._id !== company._id)]);
+    handleSelectCompany(company._id);
+    queryClient.invalidateQueries();
   };
 
   // If user is not authenticated, render Login / Register view
   if (!currentUser) {
     return (
       <ToastProvider>
-        <AuthPage onAuthSuccess={(user) => setCurrentUser(user)} />
+        <AuthPage onAuthSuccess={handleAuthSuccess} />
       </ToastProvider>
     );
   }
@@ -112,19 +196,35 @@ export default function App() {
       <ToastProvider>
         <Layout
           currentUser={currentUser}
+          companies={companies}
+          companiesLoading={companiesLoading}
           activeCompanyId={activeCompanyId}
           onSelectCompany={handleSelectCompany}
+          onCompanyCreated={handleCompanyCreated}
           route={route}
           onNavigate={navigate}
           pendingApprovalsCount={pendingApprovalsCount}
           onLogout={handleLogout}
         >
-          {route === 'dashboard' && <Dashboard companyId={activeCompanyId} />}
-          {route === 'org-chart' && <OrgChart companyId={activeCompanyId} />}
-          {route === 'approvals' && <ApprovalsPage companyId={activeCompanyId} />}
-          {route === 'settings' && <SettingsPage companyId={activeCompanyId} />}
-          {route === 'audit' && <AuditLogPage companyId={activeCompanyId} />}
-          {route === 'issues' && <IssuesBoard companyId={activeCompanyId} />}
+          {companiesLoading && !activeCompanyId ? (
+            <div className="flex h-full items-center justify-center bg-zinc-950 text-xs text-zinc-400">
+              Loading your isolated workspaces…
+            </div>
+          ) : !activeCompanyId ? (
+            <WorkspaceOnboarding
+              userName={currentUser.name}
+              onWorkspaceCreated={(company) => handleCompanyCreated(company)}
+            />
+          ) : (
+            <>
+              {route === 'dashboard' && <Dashboard companyId={activeCompanyId} />}
+              {route === 'org-chart' && <OrgChart companyId={activeCompanyId} />}
+              {route === 'approvals' && <ApprovalsPage companyId={activeCompanyId} />}
+              {route === 'settings' && <SettingsPage companyId={activeCompanyId} />}
+              {route === 'audit' && <AuditLogPage companyId={activeCompanyId} />}
+              {route === 'issues' && <IssuesBoard companyId={activeCompanyId} />}
+            </>
+          )}
         </Layout>
       </ToastProvider>
     </QueryClientProvider>

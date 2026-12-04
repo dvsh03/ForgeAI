@@ -86,23 +86,16 @@ const requireCompanyMember = async (req, res, next) => {
     if (mongoose.Types.ObjectId.isValid(companyId)) {
       company = await Company.findById(companyId);
     } else if (companyId === 'demo_company_1' || companyId === 'default') {
-      company = (await Company.findOne({ name: 'Forge AI' })) || (await Company.findOne());
-      if (!company) {
-        let owner = req.user || (await User.findOne());
-        if (!owner) {
-          owner = await User.create({
-            name: 'Forge Operator',
-            email: 'operator@forgeai.dev',
-            password: 'ForgeOperator2026!',
-          });
-        }
-        company = await Company.create({
-          name: 'Forge AI',
-          issuePrefix: 'FORGE',
-          ownerUserId: owner._id,
-          members: [{ userId: owner._id, role: 'owner' }],
-        });
+      if (!req.user) {
+        return res.status(401).json({ error: 'Authentication required' });
       }
+      // Strictly resolve demo/default slugs ONLY within companies owned/joined by req.user
+      const userFilter = {
+        $or: [{ ownerUserId: req.user._id }, { 'members.userId': req.user._id }],
+      };
+      company =
+        (await Company.findOne({ ...userFilter, name: 'Forge AI' })) ||
+        (await Company.findOne(userFilter).sort({ createdAt: 1 }));
     } else {
       return res.status(400).json({ error: 'Invalid Company ID format' });
     }
@@ -122,21 +115,9 @@ const requireCompanyMember = async (req, res, next) => {
       company.members.some((m) => m.userId && m.userId.toString() === userIdStr);
 
     if (!isOwner && !isMember) {
-      if (
-        company.name === 'Forge AI' ||
-        company.issuePrefix === 'FORGE' ||
-        companyId === 'demo_company_1' ||
-        companyId === 'default' ||
-        !company.ownerUserId
-      ) {
-        if (!Array.isArray(company.members)) company.members = [];
-        company.members.push({ userId: req.user._id, role: 'member' });
-        await company.save().catch(() => {});
-      } else {
-        return res.status(403).json({
-          error: 'Access denied: You do not have permission to access this company workspace',
-        });
-      }
+      return res.status(403).json({
+        error: 'Access denied: You do not have permission to access this company workspace',
+      });
     }
 
     req.company = company;
