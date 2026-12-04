@@ -1,5 +1,7 @@
 const request = require('supertest');
 const app = require('../../src/app');
+const Company = require('../../src/models/Company');
+const { cleanupLegacySharedMemberships } = require('../../src/services/tenantCleanup');
 
 describe('Multi-Tenant Isolation Security Verification (Day 7)', () => {
   let userA, tokenA, companyAId;
@@ -174,6 +176,40 @@ describe('Multi-Tenant Isolation Security Verification (Day 7)', () => {
     expect(issuesC.body).toEqual([]);
     expect(approvalsC.status).toBe(200);
     expect(approvalsC.body.approvals).toEqual([]);
+  });
+
+  test('cleanupLegacySharedMemberships strips old auto-enrolled member rows so existing users only see their own data', async () => {
+    // Simulate legacy database state where User A owns "Forge AI" and User B was auto-enrolled as 'member'
+    const sharedForge = await Company.create({
+      name: 'Forge AI',
+      issuePrefix: 'FORGE',
+      ownerUserId: userA.id,
+      members: [
+        { userId: userA.id, role: 'owner' },
+        { userId: userB.id, role: 'member' },
+      ],
+    });
+
+    await cleanupLegacySharedMemberships();
+
+    // User B should NO LONGER see User A's Forge AI company in GET /api/companies
+    const listB = await request(app)
+      .get('/api/companies')
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(listB.status).toBe(200);
+    expect(listB.body.companies.some((c) => c._id.toString() === sharedForge._id.toString())).toBe(false);
+
+    // User B accessing User A's Forge AI directly should now receive 403 Forbidden
+    const accessB = await request(app)
+      .get(`/api/companies/${sharedForge._id}/issues`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(accessB.status).toBe(403);
+
+    // User A (true owner) still sees and accesses their own company cleanly
+    const listA = await request(app)
+      .get('/api/companies')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(listA.body.companies.some((c) => c._id.toString() === sharedForge._id.toString())).toBe(true);
   });
 });
 

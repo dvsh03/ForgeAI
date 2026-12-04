@@ -3,6 +3,7 @@ const app = require('./app');
 const { connectDB, disconnectDB } = require('./config/db');
 const { startWatchdog, stopWatchdog } = require('./services/watchdog');
 const { startWakeupWorker, stopWakeupWorker } = require('./services/wakeupQueue');
+const { cleanupLegacySharedMemberships } = require('./services/tenantCleanup');
 
 const PORT = process.env.PORT || 5000;
 
@@ -12,6 +13,9 @@ const startServer = async () => {
   try {
     // Connect to database
     await connectDB();
+
+    // Clean up any legacy auto-enrolled memberships on shared Forge AI workspaces
+    await cleanupLegacySharedMemberships();
 
     // Start 30-second Zombie Lock Watchdog and WakeupQueue consumer
     startWatchdog();
