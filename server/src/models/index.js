@@ -12,6 +12,10 @@ const BudgetIncident = require('./BudgetIncident');
 const CostEvent = require('./CostEvent');
 const CompanySecret = require('./CompanySecret');
 const ActivityLog = require('./ActivityLog');
+const Project = require('./Project');
+const Skill = require('./Skill');
+const Routine = require('./Routine');
+const AgentApiKey = require('./AgentApiKey');
 
 module.exports = {
   User,
@@ -28,5 +32,9 @@ module.exports = {
   CostEvent,
   CompanySecret,
   ActivityLog,
+  Project,
+  Skill,
+  Routine,
+  AgentApiKey,
 };
 

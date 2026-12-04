@@ -53,7 +53,9 @@ export type WakeupTrigger =
   | 'assignment'
   | 'mention'
   | 'cron'
-  | 'approval_resolved';
+  | 'schedule'
+  | 'approval_resolved'
+  | 'dependency_resolved';
 
 export type DeliverableKind = 'url' | 'link' | 'markdown' | 'file';
 
@@ -117,6 +119,7 @@ export interface Agent {
   role: AgentRole | string;
   title?: string;
   reportsTo?: string | null;    // parent agent _id
+  skillIds?: string[];
   instructionsMarkdown: string;
   adapterType: AgentAdapterType;
   adapterConfig: {
@@ -141,9 +144,138 @@ export interface Goal {
   parentGoalId?: string | null;
   title: string;
   description?: string;
-  status: 'active' | 'completed' | 'archived';
+  status: 'active' | 'completed' | 'paused' | 'archived';
+  targetDate?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Project {
+  _id: string;
+  companyId: string;
+  goalId?: string | null;
+  leadAgentId?: string | null;
+  name: string;
+  description?: string;
+  repoUrl?: string;
+  defaultBranch?: string;
+  status: 'planned' | 'in_progress' | 'completed' | 'paused';
+  totalIssues?: number;
+  doneIssues?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Skill {
+  _id: string;
+  companyId: string;
+  name: string;
+  slug: string;
+  category: string;
+  description?: string;
+  contentMarkdown: string;
+  version: number;
+  isEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Routine {
+  _id: string;
+  companyId: string;
+  agentId: string;
+  agentName?: string;
+  agentRole?: string;
+  agentStatus?: AgentStatus;
+  projectId?: string | null;
+  goalId?: string | null;
+  name: string;
+  description?: string;
+  cronExpression: string;
+  promptTemplate: string;
+  priority: IssuePriority;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  lastIssueId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentScheduleSummary {
+  agentId: string;
+  name: string;
+  role: string;
+  heartbeatCron: string;
+  autoHeartbeatEnabled: boolean;
+  lastScheduledAt?: string | null;
+  status: AgentStatus;
+}
+
+export interface CostEventItem {
+  _id: string;
+  companyId: string;
+  agentId: string;
+  agentName?: string;
+  agentRole?: string;
+  runId?: string;
+  adapter: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costMicrocents: number;
+  createdAt: string;
+}
+
+export interface AgentCostSummary {
+  agentId: string;
+  name: string;
+  role: string;
+  budgetMonthlyCents: number;
+  spentMonthlyMicrocents: number;
+  status: AgentStatus;
+}
+
+export interface CostsResponse {
+  companyId: string;
+  budgetMonthlyCents: number;
+  spentMonthlyMicrocents: number;
+  events: CostEventItem[];
+  byAgent: AgentCostSummary[];
+}
+
+export interface InboxItem {
+  id: string;
+  kind: 'budget_incident' | 'approval' | 'qa_review' | 'failed_run' | 'blocked_issue';
+  severity: 'critical' | 'warning' | 'info';
+  title: string;
+  subtitle: string;
+  entityId: string;
+  createdAt: string;
+  meta: Record<string, unknown>;
+}
+
+export interface InboxResponse {
+  items: InboxItem[];
+  summary: {
+    total: number;
+    approvals: number;
+    budgetIncidents: number;
+    qaReviews: number;
+    failedRuns: number;
+    blockedIssues: number;
+  };
+}
+
+export interface AgentApiKeyItem {
+  _id: string;
+  companyId: string;
+  agentId: string;
+  label: string;
+  maskedPreview: string;
+  scopes: string[];
+  lastUsedAt?: string | null;
+  revokedAt?: string | null;
+  createdAt: string;
 }
 
 export interface Issue {
@@ -158,7 +290,9 @@ export interface Issue {
   priority: IssuePriority;
   goalId?: string | null;
   goal?: Goal | null;
+  projectId?: string | null;
   parentIssueId?: string | null;
+  blockedBy?: string[];
   assigneeAgentId?: string | null;
   assignee?: Agent | null;
   acceptanceCriteria: AcceptanceCriterion[];

@@ -48,6 +48,8 @@ import {
   Terminal,
   Paperclip,
   ShieldCheck,
+  FolderGit2,
+  Ban,
 } from 'lucide-react';
 import { apiGet, apiPost, apiPatch, ApiError } from '../lib/api';
 import type {
@@ -56,6 +58,7 @@ import type {
   IssuePriority,
   Agent,
   Goal,
+  Project,
 } from '../types/models';
 import TaskPlannerModal from '../components/TaskPlannerModal';
 import IssueDrawer from '../components/IssueDrawer';
@@ -153,6 +156,7 @@ export default function IssuesBoard({
   // ── Local UI state ────────────────────────────────────────
   const [searchQuery, setSearchQuery] = useState('');
   const [filterGoalId, setFilterGoalId] = useState('');
+  const [filterProjectId, setFilterProjectId] = useState('');
   const [filterAgentId, setFilterAgentId] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [plannerOpen, setPlannerOpen] = useState(false);
@@ -168,6 +172,7 @@ export default function IssuesBoard({
   const [newPriority, setNewPriority] = useState<IssuePriority>('medium');
   const [newAssigneeId, setNewAssigneeId] = useState('');
   const [newGoalId, setNewGoalId] = useState('');
+  const [newProjectId, setNewProjectId] = useState('');
 
   // Drag-and-drop state
   const [draggedIssueId, setDraggedIssueId] = useState<string | null>(null);
@@ -207,6 +212,15 @@ export default function IssuesBoard({
     staleTime: 60_000,
   });
 
+  const projectsQuery = useQuery({
+    queryKey: ['projects', companyId],
+    queryFn: () =>
+      apiGet<{ projects: Project[] }>(`/api/companies/${companyId}/projects`).then(
+        (r) => r.projects,
+      ),
+    staleTime: 60_000,
+  });
+
   // ── Lookup maps ───────────────────────────────────────────
   const agentMap = useMemo(() => {
     const m = new Map<string, Agent>();
@@ -219,6 +233,18 @@ export default function IssuesBoard({
     goalsQuery.data?.forEach((g) => m.set(g._id, g));
     return m;
   }, [goalsQuery.data]);
+
+  const projectMap = useMemo(() => {
+    const m = new Map<string, Project>();
+    projectsQuery.data?.forEach((p) => m.set(p._id, p));
+    return m;
+  }, [projectsQuery.data]);
+
+  const issueStatusMap = useMemo(() => {
+    const m = new Map<string, IssueStatus>();
+    issuesQuery.data?.forEach((i) => m.set(i._id, i.status));
+    return m;
+  }, [issuesQuery.data]);
 
   // Listen for Demo Seeder events from Sidebar or Dashboard
   useEffect(() => {
@@ -257,6 +283,7 @@ export default function IssuesBoard({
 
     for (const issue of issuesQuery.data) {
       if (filterGoalId && issue.goalId !== filterGoalId) continue;
+      if (filterProjectId && issue.projectId !== filterProjectId) continue;
       if (filterAgentId && issue.assigneeAgentId !== filterAgentId) continue;
 
       const key = issue.identifier || issue.issueKey || '';
@@ -277,7 +304,7 @@ export default function IssuesBoard({
     }
 
     return map;
-  }, [issuesQuery.data, searchQuery, filterGoalId, filterAgentId]);
+  }, [issuesQuery.data, searchQuery, filterGoalId, filterProjectId, filterAgentId]);
 
   // ── Status update mutation (with optimistic update) ──────
   const statusMutation = useMutation({
@@ -331,6 +358,7 @@ export default function IssuesBoard({
       setNewDesc('');
       setNewAssigneeId('');
       setNewGoalId('');
+      setNewProjectId('');
       setSelectedIssue(newIssue);
       toast.success(
         'Ticket created',
@@ -356,6 +384,7 @@ export default function IssuesBoard({
       status: 'todo',
       assigneeAgentId: newAssigneeId || undefined,
       goalId: newGoalId || undefined,
+      projectId: newProjectId || undefined,
       acceptanceCriteria: [],
       deliverables: [],
     });
@@ -462,7 +491,7 @@ export default function IssuesBoard({
   };
 
   const activeFilters =
-    (filterGoalId ? 1 : 0) + (filterAgentId ? 1 : 0);
+    (filterGoalId ? 1 : 0) + (filterProjectId ? 1 : 0) + (filterAgentId ? 1 : 0);
 
   // ── Render ────────────────────────────────────────────────
 
@@ -575,6 +604,22 @@ export default function IssuesBoard({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <FolderGit2 className="h-3.5 w-3.5 text-zinc-500" />
+            <select
+              value={filterProjectId}
+              onChange={(e) => setFilterProjectId(e.target.value)}
+              className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 focus:border-violet-600 focus:outline-none"
+            >
+              <option value="">All Projects</option>
+              {projectsQuery.data?.map((p) => (
+                <option key={p._id} value={p._id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
             <User className="h-3.5 w-3.5 text-zinc-500" />
             <select
               value={filterAgentId}
@@ -594,6 +639,7 @@ export default function IssuesBoard({
             <button
               onClick={() => {
                 setFilterGoalId('');
+                setFilterProjectId('');
                 setFilterAgentId('');
               }}
               className="text-xs text-zinc-500 hover:text-zinc-300"
@@ -703,6 +749,12 @@ export default function IssuesBoard({
                     const linkedGoal = issue.goalId
                       ? goalMap.get(issue.goalId)
                       : null;
+                    const linkedProject = issue.projectId
+                      ? projectMap.get(issue.projectId)
+                      : null;
+                    const unfinishedBlockers = (issue.blockedBy || []).filter(
+                      (bid) => issueStatusMap.get(bid) !== 'done',
+                    );
                     const isLocked =
                       !!issue.lockedByRunId &&
                       new Date(issue.lockExpiresAt!) > new Date();
@@ -760,6 +812,15 @@ export default function IssuesBoard({
                                 QA
                               </span>
                             )}
+                            {unfinishedBlockers.length > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded border border-red-800/60 bg-red-950/80 px-1.5 py-0.5 text-[9px] font-semibold text-red-300"
+                                title="Blocked by unfinished dependency"
+                              >
+                                <Ban className="h-2.5 w-2.5" />
+                                Blocked ({unfinishedBlockers.length})
+                              </span>
+                            )}
                             <span
                               className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider ${
                                 PRIORITY_BADGE[issue.priority] ?? ''
@@ -784,11 +845,21 @@ export default function IssuesBoard({
                           {issue.title}
                         </p>
 
-                        {linkedGoal && (
-                          <p className="mb-2 inline-flex max-w-full items-center gap-1 truncate rounded bg-zinc-800/70 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                            <Target className="h-2.5 w-2.5 shrink-0 text-violet-400" />
-                            <span className="truncate">{linkedGoal.title}</span>
-                          </p>
+                        {(linkedGoal || linkedProject) && (
+                          <div className="mb-2 flex flex-wrap gap-1">
+                            {linkedGoal && (
+                              <p className="inline-flex max-w-full items-center gap-1 truncate rounded bg-zinc-800/70 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                <Target className="h-2.5 w-2.5 shrink-0 text-violet-400" />
+                                <span className="truncate">{linkedGoal.title}</span>
+                              </p>
+                            )}
+                            {linkedProject && (
+                              <p className="inline-flex max-w-full items-center gap-1 truncate rounded bg-zinc-800/70 px-1.5 py-0.5 text-[10px] text-blue-300">
+                                <FolderGit2 className="h-2.5 w-2.5 shrink-0 text-blue-400" />
+                                <span className="truncate">{linkedProject.name}</span>
+                              </p>
+                            )}
+                          </div>
                         )}
 
                         {/* Bottom row: checklist progress + paperclip + assignee */}
@@ -959,7 +1030,7 @@ export default function IssuesBoard({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-zinc-400">
                     Priority
@@ -1009,6 +1080,24 @@ export default function IssuesBoard({
                     {goalsQuery.data?.map((g) => (
                       <option key={g._id} value={g._id}>
                         {g.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-zinc-400">
+                    Project
+                  </label>
+                  <select
+                    value={newProjectId}
+                    onChange={(e) => setNewProjectId(e.target.value)}
+                    className="mt-1 w-full rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200 focus:border-violet-600 focus:outline-none"
+                  >
+                    <option value="">None</option>
+                    {projectsQuery.data?.map((p) => (
+                      <option key={p._id} value={p._id}>
+                        {p.name}
                       </option>
                     ))}
                   </select>

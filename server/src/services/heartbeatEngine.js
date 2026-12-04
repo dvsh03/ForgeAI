@@ -10,9 +10,11 @@ const {
   Approval,
   BudgetIncident,
   CostEvent,
-  WakeupQueue
+  WakeupQueue,
+  Skill
 } = require('../models');
 const { checkoutIssue, releaseIssueLock } = require('./issueLockService');
+const { getUnfinishedBlockers } = require('./issueDependencyService');
 const { canAgentExecute, enqueueWakeup } = require('./wakeupQueue');
 const { executeAdapter } = require('../adapters/adapterExecutor');
 const { allocateIssueKey } = require('../utils/issueKey');
@@ -314,7 +316,7 @@ async function executeHeartbeat({
     // Stage 3: Atomic Ticket Checkout (409 Guard)
     let targetIssueId = issueId;
     if (!targetIssueId) {
-      // Find highest priority assigned issue in backlog or todo
+      // Find highest priority unblocked assigned issue in backlog or todo
       const candidates = await Issue.find({
         companyId,
         assigneeAgentId: agent._id,
@@ -322,7 +324,16 @@ async function executeHeartbeat({
       }).sort({ createdAt: 1 });
       const priorityRank = { urgent: 4, high: 3, medium: 2, low: 1 };
       candidates.sort((a, b) => (priorityRank[b.priority] || 0) - (priorityRank[a.priority] || 0));
-      if (candidates.length > 0) targetIssueId = candidates[0]._id;
+      for (const candidate of candidates) {
+        const unfinished = await getUnfinishedBlockers({
+          companyId,
+          blockedByIds: candidate.blockedBy,
+        });
+        if (unfinished.length === 0) {
+          targetIssueId = candidate._id;
+          break;
+        }
+      }
     }
 
     if (targetIssueId) {
@@ -365,10 +376,32 @@ async function executeHeartbeat({
       if (goal) parentGoalTitle = goal.title;
     }
 
+    // Attached Enabled Skills
+    let agentSkills = [];
+    if (Array.isArray(agent.skillIds) && agent.skillIds.length > 0) {
+      agentSkills = await Skill.find({
+        companyId,
+        _id: { $in: agent.skillIds },
+        isEnabled: true,
+      }).lean();
+      if (agentSkills.length > 0) {
+        onLog(
+          'SYSTEM',
+          `Loaded ${agentSkills.length} skill(s): ${agentSkills.map((s) => `${s.name}@v${s.version}`).join(', ')}`
+        );
+      }
+    }
+
+    const skillsSection = agentSkills.length > 0
+      ? `\n\nAttached Standard Operating Skills:\n${agentSkills
+          .map((s) => `### Skill: ${s.name} (v${s.version})\n${s.contentMarkdown}`)
+          .join('\n\n')}`
+      : '';
+
     // Assembling Compact Context Prompt
     const systemPrompt = `You are ${agent.name}, the ${agent.title || agent.role} of an autonomous AI workforce company.
 Role Description & Instructions:
-${agent.instructionsMarkdown || 'Execute your assigned company duties thoroughly.'}
+${agent.instructionsMarkdown || 'Execute your assigned company duties thoroughly.'}${skillsSection}
 
 Subordinate Team:
 ${subordinates.map(s => `- ${s.name} (${s.role}, ${s.title || ''}) [${s.status}]`).join('\n') || 'None'}

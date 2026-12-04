@@ -7,6 +7,12 @@ const goalSchema = new mongoose.Schema(
       ref: 'Company',
       required: [true, 'Company ID is required'],
     },
+    parentGoalId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Goal',
+      default: null,
+      index: true,
+    },
     title: {
       type: String,
       required: [true, 'Goal title is required'],
@@ -21,7 +27,7 @@ const goalSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['active', 'completed', 'paused'],
+      enum: ['active', 'completed', 'paused', 'archived'],
       default: 'active',
       index: true,
     },

@@ -109,6 +109,7 @@ router.get('/:cid/agents', requireCompanyMember, async (req, res) => {
         _id: agent._id.toString(),
         companyId: agent.companyId.toString(),
         reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
+        skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
         title: agent.title || '',
         adapterType: agent.adapter,
         adapterConfig: {

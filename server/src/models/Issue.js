@@ -57,6 +57,12 @@ const issueSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    projectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Project',
+      default: null,
+      index: true,
+    },
     issueNumber: {
       type: Number,
       required: [true, 'Issue number is required'],
@@ -106,6 +112,12 @@ const issueSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    blockedBy: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Issue',
+      },
+    ],
     acceptanceCriteria: {
       type: [acceptanceCriterionSchema],
       default: [],
@@ -141,6 +153,7 @@ issueSchema.index({ companyId: 1, status: 1 });
 issueSchema.index({ companyId: 1, issueNumber: 1 });
 issueSchema.index({ companyId: 1, assigneeAgentId: 1 });
 issueSchema.index({ companyId: 1, goalId: 1 });
+issueSchema.index({ companyId: 1, projectId: 1 });
 issueSchema.index({ lockedByRunId: 1, lockExpiresAt: 1 });
 
 const Issue = mongoose.model('Issue', issueSchema);

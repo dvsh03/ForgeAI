@@ -56,6 +56,7 @@ import {
   FileAudio,
   FileVideo,
   FileSpreadsheet,
+  FolderGit2,
 } from 'lucide-react';
 import { apiGet, apiPost, apiPatch, ApiError } from '../lib/api';
 import { useToast } from './ToastProvider';
@@ -68,6 +69,7 @@ import type {
   IssueComment,
   Agent,
   Goal,
+  Project,
   CloudinarySignResponse,
   QaReviewRequest,
 } from '../types/models';
@@ -312,6 +314,22 @@ export default function IssueDrawer({
     queryKey: ['goals', companyId],
     queryFn: () => apiGet<Goal[]>(`/api/companies/${companyId}/goals`),
     staleTime: 60_000,
+  });
+
+  const projectsQuery = useQuery({
+    queryKey: ['projects', companyId],
+    queryFn: () =>
+      apiGet<{ projects: Project[] }>(`/api/companies/${companyId}/projects`).then(
+        (r) => r.projects,
+      ),
+    staleTime: 60_000,
+  });
+
+  const allIssuesQuery = useQuery({
+    queryKey: ['issues', companyId],
+    queryFn: () => apiGet<Issue[]>(`/api/companies/${companyId}/issues`),
+    enabled: !!issue?._id,
+    staleTime: 15_000,
   });
 
   // ── Mutations ─────────────────────────────────────────────
@@ -786,8 +804,8 @@ export default function IssueDrawer({
           </div>
         </div>
 
-        {/* ── Metadata Strip (Status, Assignee, Goal) ────── */}
-        <div className="grid grid-cols-3 gap-3 border-b border-zinc-800/80 bg-zinc-900/40 px-6 py-3">
+        {/* ── Metadata Strip (Status, Assignee, Goal, Project) ────── */}
+        <div className="grid grid-cols-2 gap-3 border-b border-zinc-800/80 bg-zinc-900/40 px-6 py-3 sm:grid-cols-4">
           <div>
             <label className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
               Status
@@ -844,6 +862,27 @@ export default function IssueDrawer({
               {goalsQuery.data?.map((g) => (
                 <option key={g._id} value={g._id}>
                   {g.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              <FolderGit2 className="h-3 w-3 text-blue-400" />
+              Project
+            </label>
+            <select
+              value={currentIssue?.projectId ?? ''}
+              onChange={(e) =>
+                patchMutation.mutate({ projectId: e.target.value || null })
+              }
+              className="mt-1 w-full truncate rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 focus:border-violet-600 focus:outline-none"
+            >
+              <option value="">No Project</option>
+              {projectsQuery.data?.map((p) => (
+                <option key={p._id} value={p._id}>
+                  {p.name}
                 </option>
               ))}
             </select>
@@ -920,6 +959,75 @@ export default function IssueDrawer({
               </p>
             )}
           </div>
+        </div>
+
+        {/* ── Dependencies (Blocked By) ─────────────────────── */}
+        <div className="border-b border-zinc-800/80 px-6 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              <Link2 className="h-3 w-3 text-amber-400" />
+              Blocked By Dependencies
+            </span>
+            <select
+              value=""
+              onChange={(e) => {
+                const blockerId = e.target.value;
+                if (!blockerId || !currentIssue) return;
+                const next = [...(currentIssue.blockedBy || []), blockerId];
+                patchMutation.mutate({ blockedBy: next });
+              }}
+              className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 focus:border-violet-600 focus:outline-none"
+            >
+              <option value="">+ Add Blocker Issue…</option>
+              {(allIssuesQuery.data || [])
+                .filter(
+                  (candidate) =>
+                    candidate._id !== currentIssue?._id &&
+                    !(currentIssue?.blockedBy || []).includes(candidate._id),
+                )
+                .map((candidate) => (
+                  <option key={candidate._id} value={candidate._id}>
+                    {candidate.issueKey || candidate.identifier}: {candidate.title} ({candidate.status})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {(currentIssue?.blockedBy || []).length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(currentIssue?.blockedBy || []).map((blockerId) => {
+                const blockerDoc = allIssuesQuery.data?.find((i) => i._id === blockerId);
+                const done = blockerDoc?.status === 'done';
+                return (
+                  <span
+                    key={blockerId}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                      done
+                        ? 'border-emerald-700/50 bg-emerald-950/30 text-emerald-300'
+                        : 'border-amber-700/50 bg-amber-950/30 text-amber-300'
+                    }`}
+                  >
+                    <span className="font-mono font-semibold">
+                      {blockerDoc?.issueKey || blockerDoc?.identifier || blockerId.slice(-6)}
+                    </span>
+                    <span className="max-w-[140px] truncate">{blockerDoc?.title || ''}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchMutation.mutate({
+                          blockedBy: (currentIssue?.blockedBy || []).filter((id) => id !== blockerId),
+                        })
+                      }
+                      className="text-zinc-400 hover:text-white"
+                      title="Remove dependency"
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* ── Evidence-Based QA Review Banner (PRD §3.2 / Day 10) ─── */}
