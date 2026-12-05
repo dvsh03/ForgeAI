@@ -54,8 +54,16 @@ export default function App() {
     email: string;
   } | null>(() => {
     try {
+      const token = localStorage.getItem('token');
       const saved = localStorage.getItem('user');
-      return saved ? JSON.parse(saved) : null;
+      if (!token || !saved) {
+        if (saved && !token) {
+          localStorage.removeItem('user');
+          localStorage.removeItem('activeCompanyId');
+        }
+        return null;
+      }
+      return JSON.parse(saved);
     } catch {
       return null;
     }
