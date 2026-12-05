@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // IssuesBoard.tsx — Kanban Task Board & Workspace
-// Developer 3 • Paperclip MERN (Day 4 & Day 7 Integration)
+// Developer 3 • ForgeAI MERN (Day 4 & Day 7 Integration)
 //
 // 5-column Kanban (Backlog → Todo → In Progress → In Review → Done)
 // Features:
@@ -40,13 +40,11 @@ import {
   Eye,
   Archive,
   MoreHorizontal,
-  Sparkles,
-  GripVertical,
   Target,
   X,
   ListChecks,
   Terminal,
-  Paperclip,
+  FileText,
   ShieldCheck,
   FolderGit2,
   Ban,
@@ -60,7 +58,6 @@ import type {
   Goal,
   Project,
 } from '../types/models';
-import TaskPlannerModal from '../components/TaskPlannerModal';
 import IssueDrawer from '../components/IssueDrawer';
 import RunConsole from '../components/RunConsole';
 import { useToast } from '../components/ToastProvider';
@@ -159,7 +156,6 @@ export default function IssuesBoard({
   const [filterProjectId, setFilterProjectId] = useState('');
   const [filterAgentId, setFilterAgentId] = useState('');
   const [showFilters, setShowFilters] = useState(false);
-  const [plannerOpen, setPlannerOpen] = useState(false);
   const [newIssueModalOpen, setNewIssueModalOpen] = useState(false);
 
   // Inspector & Live Console state (Day 7 Integration)
@@ -551,9 +547,12 @@ export default function IssuesBoard({
           {/* Refresh */}
           <button
             onClick={() =>
-              queryClient.invalidateQueries({
-                queryKey: ['issues', companyId],
-              })
+              void Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['issues', companyId] }),
+                queryClient.invalidateQueries({ queryKey: ['agents', companyId] }),
+                queryClient.invalidateQueries({ queryKey: ['goals', companyId] }),
+                queryClient.invalidateQueries({ queryKey: ['projects', companyId] }),
+              ])
             }
             disabled={issuesQuery.isFetching}
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 transition-colors hover:text-zinc-200 disabled:opacity-50"
@@ -562,15 +561,6 @@ export default function IssuesBoard({
             <RefreshCw
               className={`h-3.5 w-3.5 ${issuesQuery.isFetching ? 'animate-spin' : ''}`}
             />
-          </button>
-
-          {/* AI Task Planner Modal */}
-          <button
-            onClick={() => setPlannerOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-violet-600/50 bg-violet-600/20 px-3 text-xs font-medium text-violet-300 transition-colors hover:bg-violet-600/30"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-            Plan with AI
           </button>
 
           {/* + New Issue Button */}
@@ -862,7 +852,7 @@ export default function IssuesBoard({
                           </div>
                         )}
 
-                        {/* Bottom row: checklist progress + paperclip + assignee */}
+                        {/* Bottom row: checklist progress + attachments + assignee */}
                         <div className="flex items-center justify-between text-[11px]">
                           <div className="flex items-center gap-2">
                             {totalCriteria > 0 && (
@@ -882,7 +872,7 @@ export default function IssuesBoard({
                                 className="inline-flex items-center gap-0.5 text-zinc-400"
                                 title={`${deliverablesCount} deliverable${deliverablesCount === 1 ? '' : 's'} attached`}
                               >
-                                <Paperclip className="h-3 w-3 text-violet-400" />
+                                <FileText className="h-3 w-3 text-violet-400" />
                                 {deliverablesCount}
                               </span>
                             )}
@@ -1129,13 +1119,6 @@ export default function IssuesBoard({
           </div>
         </div>
       )}
-
-      {/* ── Task Planner Modal ────────────────────────────── */}
-      <TaskPlannerModal
-        companyId={companyId}
-        open={plannerOpen}
-        onClose={() => setPlannerOpen(false)}
-      />
 
       {/* ── Slide-Over Issue Detail Drawer (Day 5 & 6) ────── */}
       <IssueDrawer

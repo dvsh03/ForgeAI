@@ -18,7 +18,7 @@ router.post('/sign', async (req, res) => {
     const apiSecret = process.env.CLOUDINARY_API_SECRET;
 
     const timestamp = Math.round(new Date().getTime() / 1000);
-    const folder = req.body.folder || 'paperclip_deliverables';
+    const folder = req.body.folder || 'forgeai_deliverables';
 
     if (!cloudName || !apiKey || !apiSecret) {
       // In development / demo mode without live Cloudinary keys configured yet,

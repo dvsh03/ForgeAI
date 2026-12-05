@@ -354,7 +354,7 @@ describe('Phase 3: Live Engine + Frontend Loop (Dev 2 + Dev 3 Integration)', () 
       const signRes = await request(app)
         .post('/api/uploads/sign')
         .set('Authorization', `Bearer ${token}`)
-        .send({ folder: `paperclip/${companyId}/deliverables` });
+        .send({ folder: `forgeai/${companyId}/deliverables` });
 
       expect(signRes.status).toBe(200);
       expect(signRes.body.signature).toBeDefined();

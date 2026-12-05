@@ -16,7 +16,7 @@ const authenticateJWT = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const secret = process.env.JWT_SECRET || 'paperclip_jwt_secret_dev_key_fallback';
+    const secret = process.env.JWT_SECRET || 'forgeai_jwt_secret_dev_key_fallback';
 
     let decoded;
     try {

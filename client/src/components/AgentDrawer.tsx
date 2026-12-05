@@ -7,9 +7,10 @@ interface AgentDrawerProps {
   agent: Agent;
   onClose: () => void;
   onUpdated: (agent: Agent) => void;
+  onRequestDelete?: (agent: Agent) => void;
 }
 
-export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerProps) {
+export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete }: AgentDrawerProps) {
   const [tab, setTab] = useState<'instructions' | 'history' | 'budget' | 'skills'>('instructions');
   const [draft, setDraft] = useState(agent.instructionsMarkdown);
   const [budget, setBudget] = useState(agent.budgetMonthlyCents);
@@ -296,7 +297,16 @@ export default function AgentDrawer({ agent, onClose, onUpdated }: AgentDrawerPr
         )}
       </div>
 
-      <footer className="flex h-16 items-center justify-end border-t border-zinc-800 px-5">
+      <footer className="flex h-16 items-center justify-between border-t border-zinc-800 px-5">
+        {onRequestDelete ? (
+          <button
+            type="button"
+            onClick={() => onRequestDelete(agent)}
+            className="flex items-center gap-1.5 rounded-md border border-red-500/30 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-500/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" />Remove Agent
+          </button>
+        ) : <span />}
         <button type="button" onClick={save} disabled={saving} className="flex items-center gap-2 rounded-md bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">
           <Save className="h-3.5 w-3.5" />{saving ? 'Saving...' : 'Save changes'}
         </button>

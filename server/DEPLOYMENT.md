@@ -1,6 +1,6 @@
 # Render & MongoDB Atlas Deployment Guide (Free-Tier $0 Budget)
 
-This guide documents the production deployment procedure for the **Paperclip MERN Backend** (`server/`) to **Render Free Web Services** connected to a **MongoDB Atlas M0 Free Tier** cluster.
+This guide documents the production deployment procedure for the **ForgeAI MERN Backend** (`server/`) to **Render Free Web Services** connected to a **MongoDB Atlas M0 Free Tier** cluster.
 
 ---
 
@@ -21,7 +21,7 @@ In the Render Dashboard (`Dashboard > Web Service > Environment`), configure the
 | :--- | :--- | :--- |
 | `NODE_ENV` | `production` | Enables production mode, disables stack traces in error responses |
 | `PORT` | `10000` | Port automatically assigned or used by Render |
-| `MONGODB_URI` | `mongodb+srv://<user>:<password>@cluster0.mongodb.net/paperclip?retryWrites=true&w=majority` | Connection string to MongoDB Atlas M0 cluster |
+| `MONGODB_URI` | `mongodb+srv://<user>:<password>@cluster0.mongodb.net/forgeai?retryWrites=true&w=majority` | Connection string to MongoDB Atlas M0 cluster |
 | `JWT_SECRET` | *(Random 64-char string)* | Symmetric key for signing JWT tokens |
 | `JWT_EXPIRES_IN` | `7d` | Session expiration window |
 | `ENCRYPTION_KEY` | *(Random 32-byte / 64-hex string)* | AES-256-GCM symmetric encryption key for the Secrets Vault |
@@ -42,7 +42,7 @@ In the Render Dashboard (`Dashboard > Web Service > Environment`), configure the
 ```yaml
 services:
   - type: web
-    name: paperclip-backend
+    name: forgeai-backend
     env: node
     plan: free
     rootDir: server

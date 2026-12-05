@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // RunConsole.tsx — Live SSE Heartbeat Terminal Console
-// Developer 3 • Paperclip MERN (Day 8)
+// Developer 3 • ForgeAI MERN (Day 8)
 //
 // Appearance: Right-hand slide-over drawer (520px wide) with
 // high-contrast dark slate terminal styling (#0F172A).

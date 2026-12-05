@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Edit3, Pause, Play, Plus, RotateCw, Terminal } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Edit3, Pause, Play, Plus, RotateCw, Terminal, Trash2 } from 'lucide-react';
 import type { Agent, AgentAdapterType, AgentRole } from '../types/models';
-import { apiGet, apiPost } from '../lib/api';
+import { apiDelete, apiGet, apiPost } from '../lib/api';
 import AgentDrawer from '../components/AgentDrawer';
 import AnimatedDialog from '../components/AnimatedDialog';
 import RunConsole from '../components/RunConsole';
 
 export default function OrgChart({ companyId }: { companyId: string }) {
+  const queryClient = useQueryClient();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selected, setSelected] = useState<Agent | null>(null);
   const [loading, setLoading] = useState(true);
@@ -17,6 +19,9 @@ export default function OrgChart({ companyId }: { companyId: string }) {
   const [actionMessage, setActionMessage] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [lastRunId, setLastRunId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [hireForm, setHireForm] = useState({
     name: '',
     title: '',
@@ -53,6 +58,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
       }
       const response = await apiPost<{ agent: Agent }>(`/api/agents/${agent._id}/${action}`);
       setAgents((current) => current.map((item) => item._id === agent._id ? response.agent : item));
+      void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
     } catch (error) {
       setActionMessage(error instanceof Error ? error.message : 'Unable to update agent.');
     }
@@ -75,6 +81,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
         setActionMessage(`Hire request for ${hireForm.name} queued in Approvals Inbox.`);
       } else {
         setAgents((current) => [...current, response.agent!]);
+        void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
       }
       setHireOpen(false);
       setHireForm({
@@ -90,6 +97,33 @@ export default function OrgChart({ companyId }: { companyId: string }) {
       setHireError(error instanceof Error ? error.message : 'Unable to hire agent.');
     } finally {
       setHiring(false);
+    }
+  };
+
+  const confirmDeleteAgent = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await apiDelete(`/api/agents/${deleteTarget._id}`);
+      const removedId = deleteTarget._id;
+      const removedName = deleteTarget.name;
+      setAgents((current) =>
+        current
+          .filter((item) => item._id !== removedId)
+          .map((item) => (item.reportsTo === removedId ? { ...item, reportsTo: null } : item)),
+      );
+      if (selected?._id === removedId) {
+        setSelected(null);
+      }
+      setDeleteTarget(null);
+      setActionMessage(`Removed ${removedName} from the workforce.`);
+      void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
+      void queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Unable to remove agent.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -136,7 +170,17 @@ export default function OrgChart({ companyId }: { companyId: string }) {
       ) : (
         <div className="flex min-w-max justify-center">
           {roots.map((root) => (
-            <OrgBranch key={root._id} agent={root} agents={agents} onSelect={setSelected} onAction={updateStatus} />
+            <OrgBranch
+              key={root._id}
+              agent={root}
+              agents={agents}
+              onSelect={setSelected}
+              onAction={updateStatus}
+              onDelete={(target) => {
+                setDeleteError('');
+                setDeleteTarget(target);
+              }}
+            />
           ))}
         </div>
       )}
@@ -148,6 +192,10 @@ export default function OrgChart({ companyId }: { companyId: string }) {
           onUpdated={(updated) => {
             setSelected(updated);
             setAgents((current) => current.map((item) => item._id === updated._id ? updated : item));
+          }}
+          onRequestDelete={(target) => {
+            setDeleteError('');
+            setDeleteTarget(target);
           }}
         />
       )}
@@ -208,6 +256,38 @@ export default function OrgChart({ companyId }: { companyId: string }) {
           onClose={() => setActiveRunId(null)}
         />
       )}
+
+      {deleteTarget && (
+        <AnimatedDialog
+          title="Remove agent"
+          description={`Remove ${deleteTarget.name} from the Org Chart? Assigned tickets will be unassigned, while cost and audit history are preserved.`}
+          onClose={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <div className="space-y-4 p-5">
+            {deleteError && <p role="alert" className="text-xs text-red-400">{deleteError}</p>}
+            <div className="flex justify-end gap-2 border-t border-zinc-800 pt-4">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDeleteAgent()}
+                className="rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {deleting ? 'Removing...' : 'Remove Agent'}
+              </button>
+            </div>
+          </div>
+        </AnimatedDialog>
+      )}
     </div>
   );
 }
@@ -217,11 +297,13 @@ function OrgBranch({
   agents,
   onSelect,
   onAction,
+  onDelete,
 }: {
   agent: Agent;
   agents: Agent[];
   onSelect: (agent: Agent) => void;
   onAction: (agent: Agent, action: 'pause' | 'resume' | 'invoke') => Promise<void>;
+  onDelete: (agent: Agent) => void;
 }) {
   const children = agents.filter((item) => item.reportsTo === agent._id);
   const limit = agent.budgetMonthlyCents * 10000;
@@ -256,7 +338,8 @@ function OrgBranch({
         <div className="mt-3 flex gap-1.5">
           <button type="button" onClick={() => onAction(agent, 'invoke')} className="flex flex-1 items-center justify-center gap-1 rounded-md border border-zinc-700 py-1.5 text-[10px] text-zinc-300 hover:bg-zinc-800"><Play className="h-3 w-3" />Run</button>
           <button type="button" onClick={() => onAction(agent, agent.status === 'paused' ? 'resume' : 'pause')} className="rounded-md border border-zinc-700 px-2 py-1.5 text-zinc-400 hover:bg-zinc-800">{agent.status === 'paused' ? <RotateCw className="h-3 w-3" /> : <Pause className="h-3 w-3" />}</button>
-          <button type="button" onClick={() => onSelect(agent)} className="rounded-md border border-zinc-700 px-2 py-1.5 text-zinc-400 hover:bg-zinc-800"><Edit3 className="h-3 w-3" /></button>
+          <button type="button" onClick={() => onSelect(agent)} title="Edit agent" className="rounded-md border border-zinc-700 px-2 py-1.5 text-zinc-400 hover:bg-zinc-800"><Edit3 className="h-3 w-3" /></button>
+          <button type="button" onClick={() => onDelete(agent)} title="Remove agent" className="rounded-md border border-zinc-700 px-2 py-1.5 text-zinc-500 hover:border-red-500/40 hover:text-red-300"><Trash2 className="h-3 w-3" /></button>
         </div>
       </div>
       {children.length > 0 && (
@@ -265,7 +348,7 @@ function OrgBranch({
           <div className="flex gap-8 border-t border-zinc-700 pt-8">
             {children.map((child) => (
               <div key={child._id} className="relative before:absolute before:-top-8 before:left-1/2 before:h-8 before:w-px before:bg-zinc-700">
-                <OrgBranch agent={child} agents={agents} onSelect={onSelect} onAction={onAction} />
+                <OrgBranch agent={child} agents={agents} onSelect={onSelect} onAction={onAction} onDelete={onDelete} />
               </div>
             ))}
           </div>

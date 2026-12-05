@@ -15,7 +15,7 @@ const getKeyBuffer = () => {
       throw new Error('ENCRYPTION_KEY environment variable is strictly required in production');
     }
     // Dev fallback key: 32 bytes
-    return crypto.createHash('sha256').update('paperclip_default_dev_encryption_key_32b').digest();
+    return crypto.createHash('sha256').update('forgeai_default_dev_encryption_key_32b').digest();
   }
 
   // If 64 hex characters (32 bytes in hex)

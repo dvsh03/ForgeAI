@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // Dashboard.tsx — Command Dashboard & Telemetry Overview
-// Developer 3 • Paperclip MERN (Days 9, 11, 12 & 13)
+// Developer 3 • ForgeAI MERN (Days 9, 11, 12 & 13)
 //
 // Matches UI/UX Brief Screen 1:
 // - Conditional Budget Hard-Stop Alert Banner with 1-click "Raise Budget & Resume"

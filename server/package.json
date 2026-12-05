@@ -1,7 +1,7 @@
 {
-  "name": "paperclip-server",
+  "name": "forgeai-server",
   "version": "1.0.0",
-  "description": "Paperclip MERN — Autonomous AI Workforce Control Plane Backend",
+  "description": "ForgeAI MERN — Autonomous AI Workforce Control Plane Backend",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",

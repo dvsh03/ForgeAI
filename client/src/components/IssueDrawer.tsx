@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // IssueDrawer.tsx — Task Contract & Evidence-Based QA Drawer
-// Developer 3 • Paperclip MERN (Days 5, 6, 10 & 11)
+// Developer 3 • ForgeAI MERN (Days 5, 6, 10 & 11)
 //
 // Features:
 // 1. Slide-over inspection drawer with Linear-inspired dark aesthetic.
@@ -39,7 +39,6 @@ import {
   Archive,
   AlertTriangle,
   Send,
-  Paperclip,
   Link2,
   FileText,
   Upload,
@@ -596,7 +595,7 @@ export default function IssueDrawer({
       const signData = await apiPost<CloudinarySignResponse>(
         '/api/uploads/sign',
         {
-          folder: `paperclip/${companyId}/issues/${currentIssue._id}`,
+          folder: `forgeai/${companyId}/issues/${currentIssue._id}`,
         },
       );
 
@@ -1419,7 +1418,7 @@ export default function IssueDrawer({
                           ) : info.isPdf ? (
                             <FileSpreadsheet className="h-4 w-4 shrink-0 text-red-400" />
                           ) : info.type === 'file' ? (
-                            <Paperclip className="h-4 w-4 shrink-0 text-violet-400" />
+                            <Upload className="h-4 w-4 shrink-0 text-violet-400" />
                           ) : info.type === 'markdown' ? (
                             <FileText className="h-4 w-4 shrink-0 text-emerald-400" />
                           ) : (

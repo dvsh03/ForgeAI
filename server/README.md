@@ -1,6 +1,6 @@
-# Paperclip MERN — Backend Core, Auth, Vault & Media Storage (Developer 1)
+# ForgeAI MERN — Backend Core, Auth, Vault & Media Storage (Developer 1)
 
-This repository contains the production-grade backend core for **Paperclip MERN — Autonomous AI Workforce Control Plane**.
+This repository contains the production-grade backend core for **ForgeAI MERN — Autonomous AI Workforce Control Plane**.
 
 All deliverables for **Developer 1 (Backend Core, Auth, Vault & Media Storage)** have been implemented and validated with 100% passing automated test suites.
 

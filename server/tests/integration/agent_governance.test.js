@@ -6,6 +6,7 @@ const Approval = require('../../src/models/Approval');
 const BudgetIncident = require('../../src/models/BudgetIncident');
 const Company = require('../../src/models/Company');
 const Goal = require('../../src/models/Goal');
+const Issue = require('../../src/models/Issue');
 const WakeupQueue = require('../../src/models/WakeupQueue');
 
 describe('Agent governance endpoints', () => {
@@ -15,7 +16,7 @@ describe('Agent governance endpoints', () => {
   beforeEach(async () => {
     const userResponse = await request(app).post('/api/auth/register').send({
       name: 'Governance Owner',
-      email: `governance-${Date.now()}@paperclip.dev`,
+      email: `governance-${Date.now()}@forgeai.dev`,
       password: 'Password123!',
     });
     userToken = userResponse.body.token;
@@ -154,5 +155,43 @@ describe('Agent governance endpoints', () => {
     const response = await request(app).get(`/api/agents/${agent._id}/revisions`);
     expect(response.status).toBe(401);
     expect(await AgentConfigRevision.countDocuments({ agentId: agent._id })).toBe(0);
+  });
+
+  test('DELETE /api/agents/:agentId removes agent, unassigns issues, detaches reports, and blocks running deletes', async () => {
+    const manager = await Agent.create({ companyId, name: 'Mistake Lead', role: 'cto', status: 'idle' });
+    const child = await Agent.create({
+      companyId,
+      name: 'Subordinate Dev',
+      role: 'engineer',
+      reportsTo: manager._id,
+      status: 'running',
+    });
+    const issue = await Issue.create({
+      companyId,
+      issueNumber: 1,
+      issueKey: 'GOV-1',
+      title: 'Assigned Task',
+      assigneeAgentId: manager._id,
+    });
+
+    // Running agent cannot be deleted
+    const runningDelete = await request(app)
+      .delete(`/api/agents/${child._id}`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(runningDelete.status).toBe(409);
+
+    // Idle agent deletes cleanly
+    const res = await request(app)
+      .delete(`/api/agents/${manager._id}`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.deleted).toBe(true);
+    expect(await Agent.findById(manager._id)).toBeNull();
+
+    const updatedIssue = await Issue.findById(issue._id);
+    expect(updatedIssue.assigneeAgentId).toBeNull();
+
+    const updatedChild = await Agent.findById(child._id);
+    expect(updatedChild.reportsTo).toBeNull();
   });
 });

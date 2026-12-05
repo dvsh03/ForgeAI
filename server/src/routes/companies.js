@@ -540,7 +540,7 @@ router.post('/:cid/seed-demo', requireCompanyMember, async (req, res) => {
     // 5. Create 2 Goals
     const goal1 = await Goal.create({
       companyId,
-      title: 'Launch Paperclip MERN Autonomous AI Workforce MVP',
+      title: 'Launch ForgeAI Autonomous AI Workforce MVP',
       description: 'Ship a production-grade multi-agent control plane on free-tier cloud with $0 budget.',
       status: 'active',
       createdByUserId: req.user._id,
@@ -685,7 +685,7 @@ router.get('/:cid/export', requireCompanyMember, async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="paperclip-export-${req.company.issuePrefix}-${Date.now()}.json"`
+      `attachment; filename="forgeai-export-${req.company.issuePrefix}-${Date.now()}.json"`
     );
 
     return res.status(200).send(JSON.stringify(scrubbed, null, 2));
