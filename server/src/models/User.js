@@ -1,6 +1,11 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+
+function hashResetToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+}
 
 const userSchema = new mongoose.Schema(
   {
@@ -27,6 +32,14 @@ const userSchema = new mongoose.Schema(
       minlength: [8, 'Password must be at least 8 characters'],
       select: false, // Don't return password by default in queries
     },
+    resetPasswordTokenHash: {
+      type: String,
+      select: false,
+    },
+    resetPasswordExpiresAt: {
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -50,6 +63,30 @@ userSchema.methods.comparePassword = async function (candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);
 };
 
+// Issue a single-use password reset token (stores SHA-256 hash + expiry)
+userSchema.methods.createPasswordResetToken = function (ttlMs = 15 * 60 * 1000) {
+  const rawToken = crypto.randomBytes(16).toString('hex');
+  this.resetPasswordTokenHash = hashResetToken(rawToken);
+  this.resetPasswordExpiresAt = new Date(Date.now() + ttlMs);
+  return rawToken;
+};
+
+// Verify a candidate reset token in constant time and ensure it has not expired
+userSchema.methods.verifyPasswordResetToken = function (candidateToken) {
+  if (!candidateToken || !this.resetPasswordTokenHash || !this.resetPasswordExpiresAt) {
+    return false;
+  }
+  if (new Date(this.resetPasswordExpiresAt).getTime() <= Date.now()) {
+    return false;
+  }
+  const candidateDigest = Buffer.from(hashResetToken(String(candidateToken).trim()), 'utf8');
+  const storedDigest = Buffer.from(this.resetPasswordTokenHash, 'utf8');
+  if (candidateDigest.length !== storedDigest.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(candidateDigest, storedDigest);
+};
+
 // Generate JWT token
 userSchema.methods.generateAuthToken = function () {
   const secret = process.env.JWT_SECRET || 'paperclip_jwt_secret_dev_key_fallback';
@@ -70,6 +107,8 @@ userSchema.methods.generateAuthToken = function () {
 userSchema.methods.toJSON = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.resetPasswordTokenHash;
+  delete obj.resetPasswordExpiresAt;
   return obj;
 };
 
