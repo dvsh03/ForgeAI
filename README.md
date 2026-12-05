@@ -1,4 +1,4 @@
-# ForgeAI — Paperclip MERN Autonomous AI Workforce Control Plane
+# ForgeAI — MERN Autonomous AI Workforce Control Plane
 
 A multi-tenant control plane for organizing, running, auditing, and governing autonomous AI agent teams on the MERN stack at zero operational cost using free-tier cloud infrastructure.
 
