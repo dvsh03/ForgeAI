@@ -50,7 +50,7 @@ const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'attach_deliverable',
-      description: 'Attaches a deliverable, code link, document URL, or Cloudinary file link to the ticket.',
+      description: 'Attaches a deliverable (URL link, Cloudinary file link, or full markdown/HTML/code output) to the ticket.',
       parameters: {
         type: 'object',
         properties: {
@@ -60,7 +60,7 @@ const AGENT_TOOLS = [
             description: 'Type of deliverable attached'
           },
           label: { type: 'string', description: 'Human-readable label for the deliverable' },
-          url: { type: 'string', description: 'URL link to the file, commit, PR, or hosted resource' }
+          url: { type: 'string', description: 'URL link to the file/resource OR full markdown/HTML/code content when kind is "markdown"' }
         },
         required: ['kind', 'label', 'url']
       }
