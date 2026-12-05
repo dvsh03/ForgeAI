@@ -25,7 +25,7 @@ const startServer = async () => {
 
     server = app.listen(PORT, () => {
       console.log(`=================================================`);
-      console.log(`  Paperclip MERN Backend Server Running          `);
+      console.log(`  ForgeAI MERN Backend Server Running            `);
       console.log(`  Port: ${PORT}                                  `);
       console.log(`  Environment: ${process.env.NODE_ENV || 'development'}`);
       console.log(`  Health Check: http://localhost:${PORT}/api/health`);

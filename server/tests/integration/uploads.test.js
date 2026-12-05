@@ -7,7 +7,7 @@ describe('Uploads Signed URL Endpoint (Integration Tests)', () => {
   beforeEach(async () => {
     const userRes = await request(app).post('/api/auth/register').send({
       name: 'Media Uploader',
-      email: 'media@paperclip.dev',
+      email: 'media@forgeai.dev',
       password: 'Password123!',
     });
     userToken = userRes.body.token;

@@ -1,6 +1,43 @@
 const ActivityLog = require('../models/ActivityLog');
 const { scrubSensitiveData } = require('../services/vault');
 
+const RESOURCE_ENTITY_MAP = {
+  companies: 'Company',
+  agents: 'Agent',
+  goals: 'Goal',
+  projects: 'Project',
+  issues: 'Issue',
+  comments: 'IssueComment',
+  routines: 'Routine',
+  skills: 'Skill',
+  approvals: 'Approval',
+  secrets: 'CompanySecret',
+  'budget-incidents': 'BudgetIncident',
+  'api-keys': 'AgentApiKey',
+};
+
+function deriveResourceFromUrl(originalUrl = '', baseUrl = '') {
+  const pathOnly = String(originalUrl || '').split('?')[0];
+  const segments = pathOnly.split('/').filter(Boolean);
+  const meaningful = segments.filter(
+    (seg, idx) =>
+      seg !== 'api' &&
+      seg !== 'companies' &&
+      !/^[a-f0-9]{24}$/i.test(seg) &&
+      !(idx > 0 && segments[idx - 1] === 'companies' && seg === 'default')
+  );
+  const resource =
+    meaningful.find((seg) => RESOURCE_ENTITY_MAP[seg]) ||
+    meaningful[meaningful.length - 1] ||
+    (baseUrl.replace(/^\/api\/?/, '').split('/')[0] || 'resource');
+
+  const entityType =
+    RESOURCE_ENTITY_MAP[resource] ||
+    resource.charAt(0).toUpperCase() + resource.slice(1);
+
+  return { resource, entityType };
+}
+
 /**
  * Middleware that automatically records successful mutating operations into ActivityLog.
  */
@@ -18,6 +55,7 @@ const auditLogMiddleware = (req, res, next) => {
     try {
       const companyId =
         req.company?._id ||
+        req.companyId ||
         req.params.cid ||
         req.params.companyId ||
         req.headers['x-company-id'] ||
@@ -29,8 +67,8 @@ const auditLogMiddleware = (req, res, next) => {
       const actorId = req.user ? req.user._id : null;
       const actorName = req.user ? req.user.name : 'System';
 
-      const action = `${req.method.toLowerCase()}_${req.baseUrl?.replace('/api/', '') || req.path.split('/')[2] || 'resource'}`;
-      const entityType = req.baseUrl?.split('/')[2] || 'Resource';
+      const { resource, entityType } = deriveResourceFromUrl(req.originalUrl, req.baseUrl);
+      const action = `${req.method.toLowerCase()}_${resource}`;
 
       const sanitizedBody = scrubSensitiveData(req.body);
 
@@ -41,7 +79,14 @@ const auditLogMiddleware = (req, res, next) => {
         actorName,
         action,
         entityType,
-        entityId: req.params.id || req.params.cid || null,
+        entityId:
+          req.params.id ||
+          req.params.agentId ||
+          req.params.projectId ||
+          req.params.routineId ||
+          req.params.skillId ||
+          req.params.cid ||
+          null,
         details: {
           path: req.originalUrl,
           method: req.method,

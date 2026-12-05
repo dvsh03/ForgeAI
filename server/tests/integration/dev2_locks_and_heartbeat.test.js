@@ -15,7 +15,7 @@ describe('Developer 2: Locks, Concurrency, Coalescing & Watchdog Integration', (
     });
 
     company = await Company.create({
-      name: 'Paperclip AI Inc',
+      name: 'ForgeAI Inc',
       issuePrefix: 'PAP',
       ownerUserId: user._id,
       budgetMonthlyCents: 500

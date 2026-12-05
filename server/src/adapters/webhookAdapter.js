@@ -14,7 +14,7 @@ async function callWebhook({ webhookUrl, secretKey, payload }) {
 
   const headers = {
     'Content-Type': 'application/json',
-    'User-Agent': 'Paperclip-MERN-Autonomous-Agent'
+    'User-Agent': 'ForgeAI-MERN-Autonomous-Agent'
   };
 
   if (secretKey) {

@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // Layout.tsx — Application Shell, Company Switcher & Wakeup Banner
-// Developer 3 • Paperclip MERN (Days 3, 13 & 14)
+// Developer 3 • ForgeAI MERN (Days 3, 13 & 14)
 //
 // Matches UI/UX Brief §2 & Application Flow §1 & §4:
 // - Left sidebar with Company Switcher dropdown + "+ Create Company"

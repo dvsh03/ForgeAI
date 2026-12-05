@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
   FolderGit2,
@@ -14,6 +15,7 @@ import TaskPlannerModal from '../components/TaskPlannerModal';
 import { useToast } from '../components/ToastProvider';
 
 export default function GoalsPage({ companyId }: { companyId: string }) {
+  const queryClient = useQueryClient();
   const toast = useToast();
   const [goals, setGoals] = useState<Goal[]>([]);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -71,6 +73,7 @@ export default function GoalsPage({ companyId }: { companyId: string }) {
         targetDate: form.targetDate || null,
       });
       setGoals((prev) => [...prev, created]);
+      void queryClient.invalidateQueries({ queryKey: ['goals', companyId] });
       setCreateOpen(false);
       setForm({
         title: '',
@@ -94,6 +97,7 @@ export default function GoalsPage({ companyId }: { companyId: string }) {
     try {
       const updated = await apiPatch<Goal>(`/api/goals/${goalId}`, { status });
       setGoals((prev) => prev.map((g) => (g._id === goalId ? updated : g)));
+      void queryClient.invalidateQueries({ queryKey: ['goals', companyId] });
       toast.success('Goal updated');
     } catch (err) {
       toast.error(
@@ -107,6 +111,7 @@ export default function GoalsPage({ companyId }: { companyId: string }) {
     try {
       await apiDelete(`/api/goals/${goalId}`);
       setGoals((prev) => prev.filter((g) => g._id !== goalId));
+      void queryClient.invalidateQueries({ queryKey: ['goals', companyId] });
       toast.success('Goal deleted');
     } catch (err) {
       toast.error(

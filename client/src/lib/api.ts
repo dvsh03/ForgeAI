@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// Paperclip MERN — API Client Helpers
+// ForgeAI MERN — API Client Helpers
 // Wraps fetch with Bearer-token auth, VITE_API_URL base URL,
 // Render Free-Tier Cold-Start detection (>3s), and offline mock
 // store fallback for local frontend evaluation.
@@ -147,7 +147,7 @@ const DEMO_GOALS: Goal[] = [
   {
     _id: 'goal_1',
     companyId: 'demo_company_1',
-    title: 'Launch Paperclip MERN MVP on Free-Tier Cloud',
+    title: 'Launch ForgeAI MVP on Free-Tier Cloud',
     description: 'Deploy control plane with $0 monthly operational budget.',
     status: 'active',
     createdAt: new Date().toISOString(),
@@ -236,7 +236,7 @@ function seedDemoMockStore(companyId: string) {
         {
           type: 'url',
           title: 'Delta Hydration Benchmark Report',
-          contentOrUrl: 'https://github.com/paperclipai/paperclip',
+          contentOrUrl: 'https://github.com/handler002/ForgeAI',
         },
       ],
       lastHydratedCommentCount: 1,
@@ -515,7 +515,7 @@ async function apiFetch<T>(
       cloudName: 'demo-cloud',
       apiKey: 'mock-api-key',
       timestamp: Math.round(Date.now() / 1000),
-      folder: 'paperclip_deliverables',
+      folder: 'forgeai_deliverables',
       signature: 'mock_signature',
     } as unknown as T;
   }

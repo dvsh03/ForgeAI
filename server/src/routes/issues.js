@@ -127,24 +127,7 @@ router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => 
 router.get('/companies/:cid/goals', requireCompanyMember, async (req, res) => {
   try {
     const companyId = req.company ? req.company._id : req.params.cid;
-    let goals = await Goal.find({ companyId });
-
-    if (goals.length === 0) {
-      const g1 = await Goal.create({
-        companyId,
-        title: 'Launch Paperclip MERN MVP on Free-Tier Cloud',
-        description: 'Deploy control plane with $0 monthly operational budget.',
-        status: 'active',
-      });
-      const g2 = await Goal.create({
-        companyId,
-        title: 'Autonomous Multi-Agent Heartbeat Loop',
-        description: 'Verify 409 atomic lock contention and microcent circuit breakers.',
-        status: 'active',
-      });
-      goals = [g1, g2];
-    }
-
+    const goals = await Goal.find({ companyId }).sort({ createdAt: -1 });
     res.json(goals);
   } catch (err) {
     res.status(500).json({ error: err.message });

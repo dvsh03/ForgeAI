@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// Paperclip MERN — Shared TypeScript Types
+// ForgeAI MERN — Shared TypeScript Types
 // Strictly aligned with Document 5 (Backend Database Schema),
 // Document 2 (TRD), and Mongoose models in server/src/models/
 // ─────────────────────────────────────────────────────────────

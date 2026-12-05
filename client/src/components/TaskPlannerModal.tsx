@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // TaskPlannerModal.tsx — Universal Task Intelligence Plan Modal
-// Developer 3 • Paperclip MERN
+// Developer 3 • ForgeAI MERN
 //
 // Allows a user (or CEO agent) to describe a high-level objective,
 // pick a parent Goal, and invoke the AI planner endpoint that

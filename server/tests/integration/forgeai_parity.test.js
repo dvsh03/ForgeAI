@@ -12,7 +12,7 @@ const {
 const { evaluateScheduledHeartbeats } = require('../../src/services/cronScheduler');
 const { executeHeartbeat } = require('../../src/services/heartbeatEngine');
 
-describe('Paperclip Full Parity Integration Suite', () => {
+describe('ForgeAI Full Parity Integration Suite', () => {
   let token;
   let otherToken;
   let companyId;

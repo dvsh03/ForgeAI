@@ -89,7 +89,7 @@ userSchema.methods.verifyPasswordResetToken = function (candidateToken) {
 
 // Generate JWT token
 userSchema.methods.generateAuthToken = function () {
-  const secret = process.env.JWT_SECRET || 'paperclip_jwt_secret_dev_key_fallback';
+  const secret = process.env.JWT_SECRET || 'forgeai_jwt_secret_dev_key_fallback';
   const expiresIn = process.env.JWT_EXPIRES_IN || '7d';
 
   return jwt.sign(

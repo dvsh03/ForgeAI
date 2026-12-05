@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ExternalLink,
   FolderGit2,
@@ -14,6 +15,7 @@ import AnimatedDialog from '../components/AnimatedDialog';
 import { useToast } from '../components/ToastProvider';
 
 export default function ProjectsPage({ companyId }: { companyId: string }) {
+  const queryClient = useQueryClient();
   const toast = useToast();
   const [projects, setProjects] = useState<Project[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
@@ -80,6 +82,7 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
         leadAgentId: '',
       });
       toast.success('Project created');
+      void queryClient.invalidateQueries({ queryKey: ['projects', companyId] });
       await loadProjects();
     } catch (err) {
       toast.error(
@@ -98,6 +101,7 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
         prev.map((p) => (p._id === projectId ? { ...p, status } : p)),
       );
       toast.success('Project status updated');
+      void queryClient.invalidateQueries({ queryKey: ['projects', companyId] });
     } catch (err) {
       toast.error(
         'Unable to update project',
@@ -111,6 +115,7 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
       await apiDelete(`/api/projects/${projectId}`);
       setProjects((prev) => prev.filter((p) => p._id !== projectId));
       toast.success('Project deleted');
+      void queryClient.invalidateQueries({ queryKey: ['projects', companyId] });
     } catch (err) {
       toast.error(
         'Unable to delete project',

@@ -509,4 +509,52 @@ router.delete('/:agentId/api-keys/:keyId', async (req, res) => {
   }
 });
 
+/**
+ * @route   DELETE /api/agents/:agentId
+ * @desc    Remove an agent from the active workforce while preserving historical cost/run/audit records
+ * @access  Private (Company Member)
+ */
+router.delete('/:agentId', async (req, res) => {
+  try {
+    const agent = req.agent;
+    if (agent.status === 'running') {
+      return res.status(409).json({
+        error: 'Cannot delete an agent while a heartbeat run is active. Pause or wait for the run to finish first.',
+      });
+    }
+
+    const companyId = agent.companyId;
+    const agentId = agent._id;
+
+    await Promise.all([
+      Issue.updateMany({ companyId, assigneeAgentId: agentId }, { $set: { assigneeAgentId: null } }),
+      Agent.updateMany({ companyId, reportsTo: agentId }, { $set: { reportsTo: null } }),
+      AgentConfigRevision.deleteMany({ companyId, agentId }),
+      AgentApiKey.deleteMany({ companyId, agentId }),
+      WakeupQueue.deleteMany({ companyId, agentId, status: 'queued' }),
+      BudgetIncident.updateMany(
+        { companyId, agentId, status: 'open' },
+        { $set: { status: 'resolved', resolvedAt: new Date(), resolutionNote: 'Agent removed from workforce.' } }
+      ),
+    ]);
+
+    await agent.deleteOne();
+
+    await recordActivity({
+      companyId,
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'delete_agent',
+      entityType: 'Agent',
+      entityId: agentId,
+      details: { name: agent.name, role: agent.role },
+      ip: req.ip || '',
+    });
+
+    return res.status(200).json({ deleted: true, agentId: agentId.toString() });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to delete agent', details: err.message });
+  }
+});
+
 module.exports = router;

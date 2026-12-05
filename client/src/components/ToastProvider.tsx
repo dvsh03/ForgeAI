@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // ToastProvider.tsx — Global Toast Notifications
-// Developer 3 • Paperclip MERN (Day 11)
+// Developer 3 • ForgeAI MERN (Day 11)
 //
 // Non-blocking Linear-inspired toast notifications supporting
 // success, error, warning, and info variants plus a global

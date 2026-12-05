@@ -12,7 +12,7 @@ describe('Companies & Demo Seeder Endpoints (Integration Tests)', () => {
   beforeEach(async () => {
     const userRes = await request(app).post('/api/auth/register').send({
       name: 'Startup Founder',
-      email: 'founder@paperclip.dev',
+      email: 'founder@forgeai.dev',
       password: 'Password123!',
     });
     userToken = userRes.body.token;

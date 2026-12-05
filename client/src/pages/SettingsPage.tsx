@@ -3,6 +3,7 @@ import { Download, KeyRound, Plus, Sparkles, Trash2, Upload } from 'lucide-react
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../lib/api';
 import type { Company } from '../types/models';
 import AnimatedDialog from '../components/AnimatedDialog';
+import { useToast } from '../components/ToastProvider';
 
 interface SecretRow {
   _id: string;
@@ -11,12 +12,22 @@ interface SecretRow {
   createdAt: string;
 }
 
-export default function SettingsPage({ companyId }: { companyId: string }) {
+interface SettingsPageProps {
+  companyId: string;
+  onWorkspaceDeleted?: (companyId: string) => void;
+}
+
+export default function SettingsPage({ companyId, onWorkspaceDeleted }: SettingsPageProps) {
+  const toast = useToast();
   const [company, setCompany] = useState<Company | null>(null);
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
   const [secretName, setSecretName] = useState('GROQ_API_KEY');
   const [secretValue, setSecretValue] = useState('');
   const [secretOpen, setSecretOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [confirmDeleteName, setConfirmDeleteName] = useState('');
+  const [deletingWorkspace, setDeletingWorkspace] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [savingSecret, setSavingSecret] = useState(false);
@@ -131,6 +142,23 @@ export default function SettingsPage({ companyId }: { companyId: string }) {
     }
   };
 
+  const deleteWorkspace = async () => {
+    if (!company || confirmDeleteName.trim() !== company.name.trim()) return;
+    setDeletingWorkspace(true);
+    setDeleteError('');
+    try {
+      await apiDelete(`/api/companies/${companyId}`);
+      toast.success('Workspace deleted', `"${company.name}" has been permanently removed.`);
+      setDeleteOpen(false);
+      setConfirmDeleteName('');
+      onWorkspaceDeleted?.(companyId);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Failed to delete workspace.');
+    } finally {
+      setDeletingWorkspace(false);
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
       <h1 className="text-xl font-semibold text-zinc-100">Company Settings</h1>
@@ -196,7 +224,77 @@ export default function SettingsPage({ companyId }: { companyId: string }) {
           </div>
           {statusMessage && <p role="status" className="mt-3 text-xs text-emerald-400">{statusMessage}</p>}
         </section>
+
+        <section className="rounded-xl border border-red-900/50 bg-red-950/10 p-5 lg:col-span-2">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-red-300">Danger Zone</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Permanently delete this workspace and its agents, goals, and issues. This action cannot be undone.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!company}
+              onClick={() => {
+                setConfirmDeleteName('');
+                setDeleteError('');
+                setDeleteOpen(true);
+              }}
+              className="flex shrink-0 items-center gap-2 rounded-md border border-red-500/40 bg-red-600/20 px-3 py-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-600/30 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Workspace
+            </button>
+          </div>
+        </section>
       </div>
+      {deleteOpen && company && (
+        <AnimatedDialog
+          title="Delete workspace"
+          description={`Permanently delete "${company.name}" and all its agents, goals, and issues.`}
+          onClose={() => {
+            if (!deletingWorkspace) setDeleteOpen(false);
+          }}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void deleteWorkspace();
+            }}
+            className="space-y-4 p-5"
+          >
+            <label className="block text-xs text-zinc-400">
+              Type <span className="font-semibold text-zinc-200">{company.name}</span> to confirm deletion
+              <input
+                required
+                value={confirmDeleteName}
+                onChange={(event) => setConfirmDeleteName(event.target.value)}
+                placeholder={company.name}
+                className="dialog-input"
+              />
+            </label>
+            {deleteError && <p role="alert" className="text-xs text-red-400">{deleteError}</p>}
+            <div className="flex justify-end gap-2 border-t border-zinc-800 pt-4">
+              <button
+                type="button"
+                disabled={deletingWorkspace}
+                onClick={() => setDeleteOpen(false)}
+                className="rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deletingWorkspace || confirmDeleteName.trim() !== company.name.trim()}
+                className="rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {deletingWorkspace ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </form>
+        </AnimatedDialog>
+      )}
       {secretOpen && (
         <AnimatedDialog
           title="Add a secret"

@@ -174,7 +174,11 @@ export default function App() {
     };
 
     fetchPending();
-    const interval = setInterval(fetchPending, 5000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchPending();
+      }
+    }, 15_000);
     return () => clearInterval(interval);
   }, [currentUser, activeCompanyId, route]);
 
@@ -207,6 +211,13 @@ export default function App() {
     setCompanies((prev) => [company, ...prev.filter((c) => c._id !== company._id)]);
     handleSelectCompany(company._id);
     queryClient.invalidateQueries();
+  };
+
+  const handleCompanyDeleted = (deletedCompanyId: string) => {
+    const remaining = companies.filter((c) => c._id !== deletedCompanyId);
+    setCompanies(remaining);
+    queryClient.clear();
+    handleSelectCompany(remaining[0]?._id || '');
   };
 
   // If user is not authenticated, render Login / Register view
@@ -254,7 +265,12 @@ export default function App() {
               {route === 'skills' && <SkillsPage companyId={activeCompanyId} />}
               {route === 'costs' && <CostsPage companyId={activeCompanyId} />}
               {route === 'approvals' && <ApprovalsPage companyId={activeCompanyId} />}
-              {route === 'settings' && <SettingsPage companyId={activeCompanyId} />}
+              {route === 'settings' && (
+                <SettingsPage
+                  companyId={activeCompanyId}
+                  onWorkspaceDeleted={handleCompanyDeleted}
+                />
+              )}
               {route === 'audit' && <AuditLogPage companyId={activeCompanyId} />}
               {route === 'issues' && <IssuesBoard companyId={activeCompanyId} />}
             </>

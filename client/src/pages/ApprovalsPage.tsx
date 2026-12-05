@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, TriangleAlert, X } from 'lucide-react';
 import type { Approval } from '../types/models';
 import { apiGet, apiPost } from '../lib/api';
 
 export default function ApprovalsPage({ companyId }: { companyId: string }) {
+  const queryClient = useQueryClient();
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [incidents, setIncidents] = useState<BudgetIncident[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -40,6 +42,9 @@ export default function ApprovalsPage({ companyId }: { companyId: string }) {
         decisionNote: notes[approval._id] || '',
       });
       setApprovals((current) => current.map((item) => item._id === approval._id ? { ...item, status: decision } : item));
+      if (decision === 'approved') {
+        void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
+      }
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Unable to save approval decision.');
     } finally {
@@ -60,6 +65,8 @@ export default function ApprovalsPage({ companyId }: { companyId: string }) {
         resolutionNote: 'Budget raised by the board owner.',
       });
       setIncidents((current) => current.filter((item) => item._id !== incident._id));
+      void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
+      void queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Unable to resolve budget incident.');
     } finally {
