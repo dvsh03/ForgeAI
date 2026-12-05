@@ -57,7 +57,7 @@ import {
   FileSpreadsheet,
   FolderGit2,
 } from 'lucide-react';
-import { apiGet, apiPost, apiPatch, ApiError } from '../lib/api';
+import { apiGet, apiPost, apiPatch, apiDelete, ApiError } from '../lib/api';
 import { useToast } from './ToastProvider';
 import type {
   Issue,
@@ -260,6 +260,7 @@ export default function IssueDrawer({
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [previewHtmlIdx, setPreviewHtmlIdx] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Comments state
@@ -436,6 +437,23 @@ export default function IssueDrawer({
       toast.error(
         'Failed to post comment',
         err instanceof Error ? err.message : undefined,
+      );
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => apiDelete(`/api/issues/${currentIssue!._id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['goals', companyId] });
+      setConfirmDelete(false);
+      toast.success('Issue deleted', `${issueKey} has been removed.`);
+      onClose();
+    },
+    onError: (err) => {
+      toast.error(
+        'Cannot delete issue',
+        err instanceof ApiError ? err.message : 'Unable to delete ticket',
       );
     },
   });
@@ -791,6 +809,37 @@ export default function IssueDrawer({
               >
                 <Terminal className="h-3.5 w-3.5 text-cyan-400" />
                 Console
+              </button>
+            )}
+
+            {confirmDelete ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => deleteMutation.mutate()}
+                  className="rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+                >
+                  {deleteMutation.isPending ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteMutation.isPending}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded-lg border border-zinc-700 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isLocked}
+                onClick={() => setConfirmDelete(true)}
+                className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-red-500/10 hover:text-red-400 disabled:opacity-40"
+                title={isLocked ? 'Locked while run is active' : 'Delete issue'}
+              >
+                <Trash2 className="h-4 w-4" />
               </button>
             )}
 
