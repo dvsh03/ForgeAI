@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Download, KeyRound, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../lib/api';
 import type { Company } from '../types/models';
@@ -18,6 +19,7 @@ interface SettingsPageProps {
 }
 
 export default function SettingsPage({ companyId, onWorkspaceDeleted }: SettingsPageProps) {
+  const queryClient = useQueryClient();
   const toast = useToast();
   const [company, setCompany] = useState<Company | null>(null);
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
@@ -134,6 +136,12 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     setStatusMessage('');
     try {
       await apiPost(`/api/companies/${companyId}/seed-demo`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['issues', companyId] }),
+        queryClient.invalidateQueries({ queryKey: ['agents', companyId] }),
+        queryClient.invalidateQueries({ queryKey: ['goals', companyId] }),
+      ]);
+      window.dispatchEvent(new CustomEvent('company:seeded'));
       setStatusMessage('Demo company seeded with CEO, CTO, Engineer, and Marketer.');
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'Failed to seed demo company.');

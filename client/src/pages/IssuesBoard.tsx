@@ -48,8 +48,9 @@ import {
   ShieldCheck,
   FolderGit2,
   Ban,
+  Trash2,
 } from 'lucide-react';
-import { apiGet, apiPost, apiPatch, ApiError } from '../lib/api';
+import { apiGet, apiPost, apiPatch, apiDelete, ApiError } from '../lib/api';
 import type {
   Issue,
   IssueStatus,
@@ -340,6 +341,27 @@ export default function IssuesBoard({
       queryClient.invalidateQueries({
         queryKey: ['issues', companyId],
       });
+    },
+  });
+
+  const deleteIssueMutation = useMutation({
+    mutationFn: (target: Issue) => apiDelete(`/api/issues/${target._id}`),
+    onSuccess: (_data, target) => {
+      if (selectedIssue?._id === target._id) {
+        setSelectedIssue(null);
+      }
+      queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['goals', companyId] });
+      toast.success(
+        'Ticket deleted',
+        `${target.identifier || target.issueKey || 'Issue'} removed.`,
+      );
+    },
+    onError: (err) => {
+      toast.error(
+        'Cannot delete ticket',
+        err instanceof ApiError ? err.message : 'Unable to delete ticket',
+      );
     },
   });
 
@@ -967,6 +989,17 @@ export default function IssuesBoard({
             >
               <Eye className="h-3 w-3" />
               Open Drawer
+            </button>
+            <button
+              onClick={() => {
+                const target = contextMenu.issue;
+                setContextMenu(null);
+                deleteIssueMutation.mutate(target);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-red-400 hover:bg-red-500/10"
+            >
+              <Trash2 className="h-3 w-3" />
+              Delete Ticket
             </button>
           </div>
         </div>

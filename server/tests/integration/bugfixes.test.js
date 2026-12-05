@@ -261,4 +261,37 @@ describe('Backend Bugfix Regression Suite', () => {
     expect(failedRun.endedAt).toBeTruthy();
     expect(failedRun.errorMessage).toContain('AGENT_TERMINATED');
   });
+
+  test('DELETE /api/issues/:id blocks active locks with 409, deletes unlocked issue, and cleans blockers', async () => {
+    const blocker = await Issue.create({
+      companyId: companyAId,
+      issueNumber: 101,
+      issueKey: 'FIX-101',
+      title: 'Blocker Issue',
+    });
+    const dependent = await Issue.create({
+      companyId: companyAId,
+      issueNumber: 102,
+      issueKey: 'FIX-102',
+      title: 'Dependent Issue',
+      blockedBy: [blocker._id],
+      lockedByRunId: new mongoose.Types.ObjectId(),
+      lockExpiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const lockedRes = await request(app)
+      .delete(`/api/issues/${dependent._id}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(lockedRes.status).toBe(409);
+
+    const delRes = await request(app)
+      .delete(`/api/issues/${blocker._id}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.deleted).toBe(true);
+    expect(await Issue.findById(blocker._id)).toBeNull();
+
+    const refreshedDep = await Issue.findById(dependent._id);
+    expect(refreshedDep.blockedBy).toHaveLength(0);
+  });
 });
