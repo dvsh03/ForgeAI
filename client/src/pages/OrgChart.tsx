@@ -179,7 +179,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
               <label className="text-xs text-zinc-400">AI adapter
                 <select value={hireForm.adapterType} onChange={(event) => {
                   const adapterType = event.target.value as AgentAdapterType;
-                  setHireForm({ ...hireForm, adapterType, model: adapterType === 'gemini_llm' ? 'gemini-2.5-flash' : 'llama-3.3-70b-versatile' });
+                  setHireForm({ ...hireForm, adapterType, model: adapterType === 'gemini_llm' ? 'gemini-3.5-flash-lite' : 'llama-3.3-70b-versatile' });
                 }} className="dialog-input">
                   <option value="groq_llm">Groq</option>
                   <option value="gemini_llm">Gemini</option>

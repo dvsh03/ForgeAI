@@ -510,7 +510,7 @@ router.post('/:cid/seed-demo', requireCompanyMember, async (req, res) => {
       role: 'Growth Marketer',
       reportsTo: ceoAgent._id,
       adapter: 'gemini_llm',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       status: 'idle',
       instructionsMarkdown:
         '# Growth Marketer Directive\nCraft launch campaigns, write developer docs, analyze competitive positioning, and execute audience acquisition sprints.',

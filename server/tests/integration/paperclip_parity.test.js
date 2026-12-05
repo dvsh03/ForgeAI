@@ -391,4 +391,102 @@ describe('Paperclip Full Parity Integration Suite', () => {
       .send({ jsonrpc: '2.0', id: 7, method: 'tools/list' });
     expect(blockedMcp.status).toBe(401);
   });
+
+  test('resumes unlocked in_progress tickets and completes multi-turn deliverable submission', async () => {
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'AIzaFakeTestKeyForMultiTurn';
+
+    try {
+      const agent = await Agent.create({
+        companyId,
+        name: 'MultiTurn WebBuilder',
+        role: 'engineer',
+        adapter: 'gemini_llm',
+        model: 'gemini-3.5-flash-lite',
+        budgetMonthlyCents: 500,
+      });
+
+      const inProgressIssue = await Issue.create({
+        companyId,
+        issueNumber: 120,
+        issueKey: 'PAR-120',
+        title: 'Build Portfolio Website',
+        status: 'in_progress',
+        assigneeAgentId: agent._id,
+        lockedByRunId: null,
+      });
+
+      let callNum = 0;
+      jest.spyOn(global, 'fetch').mockImplementation(async () => {
+        callNum += 1;
+        if (callNum === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { text: 'Starting build' },
+                      { functionCall: { name: 'post_comment', args: { body: 'Starting portfolio HTML build.' } } },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: 120 },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: 'attach_deliverable',
+                        args: {
+                          kind: 'markdown',
+                          label: 'Portfolio HTML',
+                          url: '<!doctype html><html><body><h1>Portfolio</h1></body></html>',
+                        },
+                      },
+                    },
+                    {
+                      functionCall: {
+                        name: 'submit_for_review',
+                        args: { summary: 'Attached portfolio HTML and ready for QA.' },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 40, totalTokenCount: 190 },
+          }),
+        };
+      });
+
+      const run = await executeHeartbeat({ agentId: agent._id, companyId, triggerType: 'manual' });
+      expect(callNum).toBe(2);
+      expect(run.status).toBe('completed');
+      expect(run.inputTokens).toBe(250);
+      expect(run.outputTokens).toBe(60);
+
+      const refreshed = await Issue.findById(inProgressIssue._id);
+      expect(refreshed.status).toBe('in_review');
+      expect(refreshed.deliverables).toHaveLength(1);
+      expect(refreshed.deliverables[0].contentOrUrl).toContain('<!doctype html>');
+    } finally {
+      if (prevGeminiKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevGeminiKey;
+      }
+    }
+  });
 });

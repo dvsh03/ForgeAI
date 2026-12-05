@@ -136,10 +136,11 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, onLog }) 
       }
 
       const deliverableType = args.kind === 'link' ? 'url' : (args.kind || 'url');
+      const rawContentOrUrl = args.contentOrUrl || args.content || args.url || '';
       const deliverable = {
         type: deliverableType,
         title: args.label || 'Artifact / Proof',
-        contentOrUrl: args.url
+        contentOrUrl: rawContentOrUrl
       };
 
       currentIssue.deliverables.push(deliverable);
@@ -316,14 +317,21 @@ async function executeHeartbeat({
     // Stage 3: Atomic Ticket Checkout (409 Guard)
     let targetIssueId = issueId;
     if (!targetIssueId) {
-      // Find highest priority unblocked assigned issue in backlog or todo
+      // Find highest priority unblocked assigned issue (resuming unlocked in_progress work first)
+      const now = new Date();
       const candidates = await Issue.find({
         companyId,
         assigneeAgentId: agent._id,
-        status: { $in: ['todo', 'backlog'] }
+        status: { $in: ['in_progress', 'todo', 'backlog'] },
+        $or: [{ lockedByRunId: null }, { lockExpiresAt: { $lt: now } }],
       }).sort({ createdAt: 1 });
+      const statusRank = { in_progress: 3, todo: 2, backlog: 1 };
       const priorityRank = { urgent: 4, high: 3, medium: 2, low: 1 };
-      candidates.sort((a, b) => (priorityRank[b.priority] || 0) - (priorityRank[a.priority] || 0));
+      candidates.sort((a, b) => {
+        const statusDiff = (statusRank[b.status] || 0) - (statusRank[a.status] || 0);
+        if (statusDiff !== 0) return statusDiff;
+        return (priorityRank[b.priority] || 0) - (priorityRank[a.priority] || 0);
+      });
       for (const candidate of candidates) {
         const unfinished = await getUnfinishedBlockers({
           companyId,
@@ -409,8 +417,8 @@ ${subordinates.map(s => `- ${s.name} (${s.role}, ${s.title || ''}) [${s.status}]
 Operating Rules:
 1. Always analyze acceptance criteria before acting.
 2. If tasks need breakdown, use create_subtask.
-3. When finished, submit deliverables via attach_deliverable and call submit_for_review.
-4. You have a maximum budget of 5 tool calls per execution burst.`;
+3. Do NOT stop after only a status comment. Produce the actual requested output (code, HTML/CSS/JS, documents, or analysis), save it via attach_deliverable (using kind="markdown" and putting the full content in url), and call submit_for_review when finished.
+4. You have a maximum budget of 5 tool calls across up to 3 turns per execution burst.`;
 
     const userContext = {
       currentTicket: lockedIssue ? {
@@ -430,32 +438,82 @@ Operating Rules:
       { role: 'user', content: JSON.stringify(userContext) }
     ];
 
-    // Stage 5: Structured LLM Tool Loop (Max 5 Steps)
-    const adapterResult = await executeAdapter({
-      agent,
-      messages,
-      onLog
-    });
+    // Stage 5: Multi-Turn Structured LLM Tool Loop (Max 3 Turns / 5 Tool Calls)
+    const MAX_LLM_TURNS = 3;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalCostMicrocents = 0;
+    let lastProviderUsed = agent.adapter || agent.adapterType || 'groq_llm';
+    let lastModelUsed = agent.model || agent.adapterConfig?.model || 'unknown';
+    let executedToolCount = 0;
 
-    if (adapterResult.content) {
-      onLog('THOUGHT', adapterResult.content);
-    }
-
-    // Execute returned tool calls (capped at 5)
-    const toolCallsToExecute = (adapterResult.toolCalls || []).slice(0, MAX_TOOL_STEPS);
-    for (const tc of toolCallsToExecute) {
-      await executeToolAction({
-        toolCall: tc,
+    for (let turn = 1; turn <= MAX_LLM_TURNS; turn++) {
+      const adapterResult = await executeAdapter({
         agent,
-        currentIssue: lockedIssue,
-        run,
+        messages,
         onLog
       });
+
+      const turnUsage = adapterResult.usage || { inputTokens: 0, outputTokens: 0 };
+      totalInputTokens += turnUsage.inputTokens || 0;
+      totalOutputTokens += turnUsage.outputTokens || 0;
+      totalCostMicrocents += adapterResult.costMicrocents || 0;
+      lastProviderUsed = adapterResult.providerUsed || lastProviderUsed;
+      lastModelUsed = adapterResult.modelUsed || lastModelUsed;
+
+      if (adapterResult.content) {
+        onLog('THOUGHT', adapterResult.content);
+      }
+
+      const remainingBudget = MAX_TOOL_STEPS - executedToolCount;
+      const toolCallsToExecute = (adapterResult.toolCalls || []).slice(0, remainingBudget);
+      const turnResults = [];
+
+      for (const tc of toolCallsToExecute) {
+        const result = await executeToolAction({
+          toolCall: tc,
+          agent,
+          currentIssue: lockedIssue,
+          run,
+          onLog
+        });
+        executedToolCount += 1;
+        turnResults.push({ name: tc.name, result });
+      }
+
+      const submittedForReview = turnResults.some(
+        (item) => item.name === 'submit_for_review' && item.result?.success
+      );
+
+      if (
+        !lockedIssue ||
+        turnResults.length === 0 ||
+        adapterResult.providerUsed === 'http_webhook' ||
+        submittedForReview ||
+        lockedIssue.status === 'in_review' ||
+        executedToolCount >= MAX_TOOL_STEPS ||
+        turn >= MAX_LLM_TURNS
+      ) {
+        break;
+      }
+
+      messages.push({
+        role: 'assistant',
+        content:
+          adapterResult.content ||
+          `Executed tools: ${turnResults.map((r) => r.name).join(', ')}`,
+      });
+      messages.push({
+        role: 'user',
+        content: `Tool results: ${JSON.stringify(turnResults)}. Continue working on ${lockedIssue.issueKey || lockedIssue.title}: attach the complete deliverable via attach_deliverable (kind="markdown" with full content in url) and call submit_for_review when ready.`,
+      });
+      onLog('SYSTEM', `Continuing multi-turn execution (Turn ${turn + 1}/${MAX_LLM_TURNS})...`);
     }
 
     // Stage 6: Microcent Accounting & Circuit Breaker Check
-    const { inputTokens, outputTokens } = adapterResult.usage || { inputTokens: 0, outputTokens: 0 };
-    const costMicrocents = adapterResult.costMicrocents || 0;
+    const inputTokens = totalInputTokens;
+    const outputTokens = totalOutputTokens;
+    const costMicrocents = totalCostMicrocents;
 
     run.inputTokens = inputTokens;
     run.outputTokens = outputTokens;
@@ -466,8 +524,8 @@ Operating Rules:
       companyId,
       agentId: agent._id,
       runId: run._id,
-      adapter: adapterResult.providerUsed || agent.adapter || agent.adapterType || 'groq_llm',
-      model: adapterResult.modelUsed || agent.model || agent.adapterConfig?.model || 'unknown',
+      adapter: lastProviderUsed,
+      model: lastModelUsed,
       inputTokens,
       outputTokens,
       costMicrocents

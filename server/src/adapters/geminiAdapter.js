@@ -48,11 +48,11 @@ function convertToGeminiContents(messages) {
 }
 
 /**
- * Calls Gemini API (gemini-2.5-flash) using Google AI Studio REST API
+ * Calls Gemini API (gemini-3.5-flash-lite) using Google AI Studio REST API
  *
  * @param {Object} params
  * @param {string} params.apiKey
- * @param {string} [params.model] - Defaults to 'gemini-2.5-flash'
+ * @param {string} [params.model] - Defaults to 'gemini-3.5-flash-lite'
  * @param {Array} params.messages
  * @param {Array} [params.tools]
  * @returns {Promise<{ toolCalls: Array, content: string, usage: Object }>}
@@ -67,7 +67,11 @@ async function callGemini({
     throw new Error('Gemini API Key is missing. Please configure it in Vault or environment.');
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const normalizedModel = model === 'gemini-2.5-flash'
+    ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite')
+    : model;
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent?key=${apiKey}`;
 
   const { contents, systemInstruction } = convertToGeminiContents(messages);
 
@@ -75,7 +79,10 @@ async function callGemini({
     contents,
     generationConfig: {
       temperature: 0.2,
-      maxOutputTokens: 1500
+      maxOutputTokens: 16384,
+      ...(normalizedModel.includes('gemini-3') || normalizedModel.includes('gemini-2.5')
+        ? { thinkingConfig: { thinkingBudget: 1024 } }
+        : {})
     }
   };
 
@@ -101,6 +108,14 @@ async function callGemini({
       body: JSON.stringify(requestBody)
     });
 
+    if (response.status === 400 && requestBody.generationConfig.thinkingConfig) {
+      const errPreview = await response.clone().text();
+      if (/thinkingConfig|thinkingBudget/i.test(errPreview)) {
+        delete requestBody.generationConfig.thinkingConfig;
+        continue;
+      }
+    }
+
     if (response.status === 503 || response.status === 429) {
       if (attempts < maxAttempts) {
         console.warn(`[GeminiAdapter] Received HTTP ${response.status} (High demand/rate limit). Retrying in 2.5s (Attempt ${attempts}/${maxAttempts})...`);
@@ -124,6 +139,7 @@ async function callGemini({
   const parsedToolCalls = [];
 
   for (const part of parts) {
+    if (part.thought) continue;
     if (part.text) {
       textContent += part.text;
     }
@@ -134,6 +150,10 @@ async function callGemini({
         arguments: part.functionCall.args || {}
       });
     }
+  }
+
+  if (!textContent && parsedToolCalls.length === 0 && candidate?.finishReason === 'MAX_TOKENS') {
+    textContent = 'Model hit MAX_TOKENS output ceiling before emitting tool calls.';
   }
 
   // Token metadata

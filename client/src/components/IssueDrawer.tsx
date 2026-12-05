@@ -260,6 +260,7 @@ export default function IssueDrawer({
   const [markdownBody, setMarkdownBody] = useState('');
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [previewHtmlIdx, setPreviewHtmlIdx] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Comments state
@@ -1550,11 +1551,43 @@ export default function IssueDrawer({
                         />
                       )}
 
-                      {info.type === 'markdown' && !info.isHttp && (
-                        <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-300">
-                          {info.url}
-                        </pre>
-                      )}
+                      {info.type === 'markdown' && !info.isHttp && (() => {
+                        const htmlFenceMatch = info.url.match(/```html\s*([\s\S]*?)```/i);
+                        const extractedHtml = htmlFenceMatch
+                          ? htmlFenceMatch[1].trim()
+                          : /<!doctype html|<html/i.test(info.url)
+                            ? info.url
+                            : '';
+                        const showPreview = previewHtmlIdx === idx && Boolean(extractedHtml);
+                        return (
+                          <div className="space-y-2">
+                            {extractedHtml && (
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewHtmlIdx(showPreview ? null : idx)}
+                                  className="inline-flex items-center gap-1 rounded border border-violet-600/50 bg-violet-600/15 px-2.5 py-1 text-[11px] font-medium text-violet-300 hover:bg-violet-600/25"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  {showPreview ? 'Show Raw Code' : 'Preview Website'}
+                                </button>
+                              </div>
+                            )}
+                            {showPreview ? (
+                              <iframe
+                                title={`${info.title} preview`}
+                                sandbox="allow-scripts"
+                                srcDoc={extractedHtml}
+                                className="h-80 w-full rounded border border-zinc-700 bg-white"
+                              />
+                            ) : (
+                              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-300">
+                                {info.url}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

@@ -115,7 +115,7 @@ const DEMO_AGENTS: Agent[] = [
     title: 'Full-Stack Worker',
     reportsTo: 'agent_cto',
     adapterType: 'gemini_llm',
-    adapterConfig: { model: 'gemini-2.5-flash' },
+    adapterConfig: { model: 'gemini-3.5-flash-lite' },
     status: 'idle',
     budgetMonthlyCents: 200,
     spentMonthlyMicrocents: 72000,
