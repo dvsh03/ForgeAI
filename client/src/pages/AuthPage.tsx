@@ -73,7 +73,6 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetToken, setResetToken] = useState('');
-  const [issuedPreviewCode, setIssuedPreviewCode] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -96,7 +95,6 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
     if (nextMode === 'forgot') {
       setResetStep('request');
       setResetToken('');
-      setIssuedPreviewCode(null);
       setPassword('');
       setConfirmPassword('');
     }
@@ -114,25 +112,14 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
           const { data } = await postAuthJson<{
             message: string;
             delivery?: 'email' | 'webhook' | 'in_app';
-            resetToken?: string;
             expiresInMinutes?: number;
           }>('/api/auth/forgot-password', { email: cleanEmail }, setWakingServer);
 
-          if (data.delivery === 'in_app' && data.resetToken) {
-            setIssuedPreviewCode(data.resetToken);
-            setResetToken(data.resetToken);
-            setInfoBanner(
-              `No email server is configured yet — use the verification code below (valid for ${
-                data.expiresInMinutes ?? 15
-              } min) to set a new password.`,
-            );
-          } else {
-            setIssuedPreviewCode(null);
-            setInfoBanner(
-              data.message ||
-                'If an account exists for that email, a verification code has been sent.',
-            );
-          }
+          setResetToken('');
+          setInfoBanner(
+            data.message ||
+              'If an account exists for that email, a 6-digit verification code has been sent to your email.',
+          );
           setPassword('');
           setConfirmPassword('');
           setResetStep('confirm');
@@ -271,14 +258,7 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
           <div className="mb-4 rounded-lg border border-emerald-900/60 bg-emerald-950/30 p-3 text-xs text-emerald-300">
             <div className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-              <div className="space-y-2">
-                <p>{infoBanner}</p>
-                {issuedPreviewCode && (
-                  <div className="rounded border border-emerald-800/70 bg-zinc-950/80 px-2.5 py-1.5 font-mono text-[11px] text-emerald-200 select-all">
-                    {issuedPreviewCode}
-                  </div>
-                )}
-              </div>
+              <p>{infoBanner}</p>
             </div>
           </div>
         )}
@@ -320,6 +300,17 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
                   className="font-medium text-violet-300 underline hover:text-violet-200"
                 >
                   Forgot password? Reset it now
+                </button>
+              </div>
+            )}
+            {mode === 'forgot' && errorStatus === 404 && (
+              <div className="mt-2 flex flex-wrap gap-3 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => switchMode('register')}
+                  className="font-medium text-violet-300 underline hover:text-violet-200"
+                >
+                  Create an account with this email
                 </button>
               </div>
             )}
@@ -387,7 +378,7 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
                   autoComplete="one-time-code"
                   value={resetToken}
                   onChange={(e) => setResetToken(e.target.value)}
-                  placeholder="Paste reset verification code"
+                  placeholder="Enter 6-digit code sent to your email"
                   className="w-full rounded-lg border border-zinc-800 bg-zinc-950 py-2 pl-9 pr-3 font-mono text-xs text-zinc-200 placeholder-zinc-600 focus:border-violet-500 focus:outline-none"
                 />
               </div>

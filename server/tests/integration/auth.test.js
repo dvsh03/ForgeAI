@@ -1,4 +1,5 @@
 const request = require('supertest');
+const nodemailer = require('nodemailer');
 const app = require('../../src/app');
 const User = require('../../src/models/User');
 
@@ -146,7 +147,7 @@ describe('Auth Endpoints (Integration Tests)', () => {
     expect(forgotRes.status).toBe(200);
     expect(forgotRes.body.delivery).toBe('in_app');
     expect(typeof forgotRes.body.resetToken).toBe('string');
-    expect(forgotRes.body.resetToken.length).toBeGreaterThanOrEqual(16);
+    expect(forgotRes.body.resetToken).toMatch(/^\d{6}$/);
 
     const badResetRes = await request(app)
       .post('/api/auth/reset-password')
@@ -190,6 +191,174 @@ describe('Auth Endpoints (Integration Tests)', () => {
         newPassword: 'AnotherPassword2!',
       });
     expect(replayRes.status).toBe(400);
+  });
+
+  test('POST /api/auth/otp/request and /otp/verify authenticate with 6-digit OTP and enforce brute-force limit', async () => {
+    await request(app).post('/api/auth/register').send(testUser);
+
+    const statusRes = await request(app).get('/api/auth/email-status');
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body).toHaveProperty('configured', false);
+
+    const reqRes = await request(app)
+      .post('/api/auth/otp/request')
+      .send({ email: testUser.email.toUpperCase() });
+    expect(reqRes.status).toBe(200);
+    expect(reqRes.body.delivery).toBe('in_app');
+    expect(reqRes.body.otp).toMatch(/^\d{6}$/);
+
+    // Wrong OTP should fail with 401
+    const badVerify = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: testUser.email, otp: '000000' });
+    expect(badVerify.status).toBe(401);
+
+    // Correct OTP should issue JWT and clear OTP hash
+    const goodVerify = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: testUser.email, otp: reqRes.body.otp });
+    expect(goodVerify.status).toBe(200);
+    expect(goodVerify.body).toHaveProperty('token');
+    expect(goodVerify.body.user.email).toBe(testUser.email);
+    expect(goodVerify.body.user).not.toHaveProperty('loginOtpHash');
+
+    // Replay of used OTP should fail
+    const replayVerify = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: testUser.email, otp: reqRes.body.otp });
+    expect(replayVerify.status).toBe(401);
+
+    // Brute-force lock after 5 failed attempts
+    const req2 = await request(app).post('/api/auth/otp/request').send({ email: testUser.email });
+    for (let i = 0; i < 5; i += 1) {
+      await request(app).post('/api/auth/otp/verify').send({ email: testUser.email, otp: '111111' });
+    }
+    const lockedVerify = await request(app)
+      .post('/api/auth/otp/verify')
+      .send({ email: testUser.email, otp: req2.body.otp });
+    expect(lockedVerify.status).toBe(401);
+  });
+
+  test('Gmail SMTP transport delivers forgot-password and login OTP emails without leaking codes in HTTP responses', async () => {
+    await request(app).post('/api/auth/register').send(testUser);
+
+    const sentEmails = [];
+    const createTransportSpy = jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: jest.fn(async (mailOptions) => {
+        sentEmails.push(mailOptions);
+        return { messageId: '<mock-gmail-msg@gmail.com>' };
+      }),
+    });
+
+    process.env.GMAIL_USER = 'forgeai.sender@gmail.com';
+    process.env.GMAIL_APP_PASSWORD = 'abcd efgh ijkl mnop';
+
+    try {
+      const statusRes = await request(app).get('/api/auth/email-status');
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body).toEqual({ configured: true, provider: 'gmail' });
+
+      const otpRes = await request(app)
+        .post('/api/auth/otp/request')
+        .send({ email: testUser.email });
+      expect(otpRes.status).toBe(200);
+      expect(otpRes.body.delivery).toBe('email');
+      expect(otpRes.body.provider).toBe('gmail');
+      expect(otpRes.body.otp).toBeUndefined();
+
+      const forgotRes = await request(app)
+        .post('/api/auth/forgot-password')
+        .send({ email: testUser.email });
+      expect(forgotRes.status).toBe(200);
+      expect(forgotRes.body.delivery).toBe('email');
+      expect(forgotRes.body.provider).toBe('gmail');
+      expect(forgotRes.body.resetToken).toBeUndefined();
+
+      expect(createTransportSpy).toHaveBeenCalledWith({
+        service: 'gmail',
+        auth: {
+          user: 'forgeai.sender@gmail.com',
+          pass: 'abcdefghijklmnop',
+        },
+      });
+      expect(sentEmails).toHaveLength(2);
+      expect(sentEmails[0].to).toBe(testUser.email);
+      expect(sentEmails[0].subject).toMatch(/One-Time Login Code/i);
+      expect(sentEmails[1].subject).toMatch(/Password Reset Code/i);
+
+      // Extract 6-digit OTP from sent email text and verify login succeeds
+      const otpMatch = sentEmails[0].text.match(/\b(\d{6})\b/);
+      expect(otpMatch).not.toBeNull();
+
+      const verifyRes = await request(app)
+        .post('/api/auth/otp/verify')
+        .send({ email: testUser.email, otp: otpMatch[1] });
+      expect(verifyRes.status).toBe(200);
+      expect(verifyRes.body).toHaveProperty('token');
+    } finally {
+      delete process.env.GMAIL_USER;
+      delete process.env.GMAIL_APP_PASSWORD;
+      createTransportSpy.mockRestore();
+    }
+  });
+
+  test('Dynamic multi-account email delivery sends separate OTP and reset emails to each user account', async () => {
+    await request(app).post('/api/auth/register').send({
+      name: 'User One',
+      email: 'user.one@gmail.com',
+      password: 'Password123!',
+    });
+    await request(app).post('/api/auth/register').send({
+      name: 'User Two',
+      email: 'user.two@gmail.com',
+      password: 'Password123!',
+    });
+
+    const sentEmails = [];
+    const createTransportSpy = jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail: jest.fn(async (mailOptions) => {
+        sentEmails.push(mailOptions);
+        return { messageId: `<msg-${sentEmails.length}@gmail.com>` };
+      }),
+    });
+
+    process.env.GMAIL_USER = 'forgeai.sender@gmail.com';
+    process.env.GMAIL_APP_PASSWORD = 'abcd efgh ijkl mnop';
+
+    try {
+      await request(app).post('/api/auth/otp/request').send({ email: 'user.one@gmail.com' });
+      await request(app).post('/api/auth/otp/request').send({ email: 'user.two@gmail.com' });
+
+      expect(sentEmails).toHaveLength(2);
+      expect(sentEmails[0].to).toBe('user.one@gmail.com');
+      expect(sentEmails[1].to).toBe('user.two@gmail.com');
+
+      const otpOne = sentEmails[0].text.match(/\b(\d{6})\b/)[1];
+      const otpTwo = sentEmails[1].text.match(/\b(\d{6})\b/)[1];
+
+      // Cross-account OTP must be rejected
+      const crossAttempt = await request(app)
+        .post('/api/auth/otp/verify')
+        .send({ email: 'user.two@gmail.com', otp: otpOne });
+      expect(crossAttempt.status).toBe(401);
+
+      // Each user signs in with their own OTP
+      const loginOne = await request(app)
+        .post('/api/auth/otp/verify')
+        .send({ email: 'user.one@gmail.com', otp: otpOne });
+      expect(loginOne.status).toBe(200);
+      expect(loginOne.body.user.email).toBe('user.one@gmail.com');
+
+      const loginTwo = await request(app)
+        .post('/api/auth/otp/verify')
+        .send({ email: 'user.two@gmail.com', otp: otpTwo });
+      expect(loginTwo.status).toBe(200);
+      expect(loginTwo.body.user.email).toBe('user.two@gmail.com');
+    } finally {
+      delete process.env.GMAIL_USER;
+      delete process.env.GMAIL_APP_PASSWORD;
+      createTransportSpy.mockRestore();
+    }
   });
 });
 

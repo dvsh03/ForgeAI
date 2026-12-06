@@ -1,11 +1,17 @@
 const express = require('express');
 const User = require('../models/User');
 const { authenticateJWT } = require('../middleware/auth');
+const {
+  getEmailProvider,
+  sendPasswordResetEmail,
+  sendLoginOtpEmail,
+} = require('../services/emailService');
 
 const router = express.Router();
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const RESET_TTL_MINUTES = 15;
+const OTP_TTL_MINUTES = 10;
 
 function normalizeEmail(email) {
   return typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -37,43 +43,18 @@ async function findUserByEmail(normalizedEmail, extraSelect = '') {
   return user;
 }
 
-async function deliverResetCode({ email, name, resetToken, expiresMinutes }) {
-  if (process.env.RESEND_API_KEY) {
-    const from = process.env.EMAIL_FROM || 'Forge AI <onboarding@resend.dev>';
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [email],
-        subject: 'Forge AI — Password Reset Code',
-        text: `Hi ${name || 'there'},\n\nUse this code to reset your Forge AI password (valid for ${expiresMinutes} minutes):\n\n${resetToken}\n\nIf you did not request this reset, you can safely ignore this email.`,
-      }),
-    });
-    if (!res.ok) {
-      const bodyText = await res.text().catch(() => '');
-      throw new Error(`Email delivery failed (${res.status}): ${bodyText}`);
-    }
-    return 'email';
-  }
-
-  if (process.env.EMAIL_WEBHOOK_URL) {
-    const res = await fetch(process.env.EMAIL_WEBHOOK_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name, resetToken, expiresMinutes }),
-    });
-    if (!res.ok) {
-      throw new Error(`Email webhook failed (${res.status})`);
-    }
-    return 'webhook';
-  }
-
-  return 'in_app';
-}
+/**
+ * @route   GET /api/auth/email-status
+ * @desc    Reports whether an email delivery provider (e.g. Gmail SMTP) is configured
+ * @access  Public
+ */
+router.get('/email-status', (req, res) => {
+  const provider = getEmailProvider();
+  return res.status(200).json({
+    configured: provider !== 'in_app',
+    provider,
+  });
+});
 
 /**
  * @route   POST /api/auth/register
@@ -169,6 +150,128 @@ router.post('/login', async (req, res) => {
 });
 
 /**
+ * @route   POST /api/auth/otp/request
+ * @desc    Issue a 6-digit one-time login code and send via Google/Gmail SMTP (or active provider)
+ * @access  Public
+ */
+router.post('/otp/request', async (req, res) => {
+  try {
+    const normalizedEmail = normalizeEmail(req.body?.email);
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ error: 'Please provide a valid email address' });
+    }
+
+    const provider = getEmailProvider();
+    const hasMailProvider = provider !== 'in_app';
+    if (!hasMailProvider && process.env.REQUIRE_EMAIL_RESET_DELIVERY === 'true') {
+      return res.status(503).json({
+        error: 'Email OTP service is not configured on this server',
+      });
+    }
+
+    const user = await findUserByEmail(normalizedEmail);
+    if (!user) {
+      if (hasMailProvider) {
+        return res.status(200).json({
+          message: 'If an account with that email exists, a 6-digit login code has been sent.',
+          delivery: provider === 'webhook' ? 'webhook' : 'email',
+          provider,
+        });
+      }
+      return res.status(404).json({
+        error: 'No account found with this email address. Please create an account.',
+      });
+    }
+
+    const otp = user.createLoginOtp(OTP_TTL_MINUTES * 60 * 1000);
+    await user.save({ validateBeforeSave: false });
+
+    const result = await sendLoginOtpEmail({
+      email: user.email,
+      name: user.name,
+      otp,
+      expiresMinutes: OTP_TTL_MINUTES,
+    });
+
+    if (result.delivery === 'email' || result.delivery === 'webhook') {
+      return res.status(200).json({
+        message: 'If an account with that email exists, a 6-digit login code has been sent.',
+        delivery: result.delivery,
+        provider: result.provider,
+        expiresInMinutes: OTP_TTL_MINUTES,
+      });
+    }
+
+    return res.status(200).json({
+      message: 'One-time login code generated. Use this code to sign in.',
+      delivery: 'in_app',
+      provider: 'in_app',
+      otp,
+      expiresInMinutes: OTP_TTL_MINUTES,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Server error while sending login OTP', details: err.message });
+  }
+});
+
+/**
+ * @route   POST /api/auth/otp/verify
+ * @desc    Verify 6-digit email OTP and issue JWT token
+ * @access  Public
+ */
+router.post('/otp/verify', async (req, res) => {
+  try {
+    const normalizedEmail = normalizeEmail(req.body?.email);
+    const submittedOtp = typeof req.body?.otp === 'string'
+      ? req.body.otp.trim()
+      : typeof req.body?.code === 'string'
+        ? req.body.code.trim()
+        : '';
+
+    if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+      return res.status(400).json({ error: 'Please provide a valid email address' });
+    }
+    if (!submittedOtp) {
+      return res.status(400).json({ error: '6-digit verification code is required' });
+    }
+
+    const user = await findUserByEmail(
+      normalizedEmail,
+      '+loginOtpHash +loginOtpExpiresAt +loginOtpAttempts'
+    );
+
+    if (!user || !user.verifyLoginOtp(submittedOtp)) {
+      if (user && user.loginOtpHash) {
+        user.loginOtpAttempts = (user.loginOtpAttempts || 0) + 1;
+        if (user.loginOtpAttempts >= 5) {
+          user.loginOtpHash = undefined;
+          user.loginOtpExpiresAt = undefined;
+        }
+        await user.save({ validateBeforeSave: false });
+      }
+      return res.status(401).json({
+        error: 'Invalid or expired one-time code. Please request a new code.',
+      });
+    }
+
+    user.loginOtpHash = undefined;
+    user.loginOtpExpiresAt = undefined;
+    user.loginOtpAttempts = 0;
+    await user.save({ validateBeforeSave: false });
+
+    const token = user.generateAuthToken();
+
+    return res.status(200).json({
+      message: 'OTP login successful',
+      token,
+      user: formatUserResponse(user),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Server error while verifying login OTP', details: err.message });
+  }
+});
+
+/**
  * @route   POST /api/auth/forgot-password
  * @desc    Issue a time-limited password reset code for an account
  * @access  Public
@@ -180,10 +283,14 @@ router.post('/forgot-password', async (req, res) => {
       return res.status(400).json({ error: 'Please provide a valid email address' });
     }
 
-    const hasMailProvider = Boolean(process.env.RESEND_API_KEY || process.env.EMAIL_WEBHOOK_URL);
-    if (!hasMailProvider && process.env.REQUIRE_EMAIL_RESET_DELIVERY === 'true') {
+    const provider = getEmailProvider();
+    const hasMailProvider = provider !== 'in_app';
+    const allowInAppFallback =
+      process.env.NODE_ENV === 'test' && process.env.REQUIRE_EMAIL_RESET_DELIVERY !== 'true';
+    if (!hasMailProvider && !allowInAppFallback) {
       return res.status(503).json({
-        error: 'Password reset email service is not configured on this server',
+        error:
+          'Email service is not configured. Add GMAIL_USER and GMAIL_APP_PASSWORD in server/.env to send verification codes to email.',
       });
     }
 
@@ -192,7 +299,8 @@ router.post('/forgot-password', async (req, res) => {
       if (hasMailProvider) {
         return res.status(200).json({
           message: 'If an account with that email exists, reset instructions have been sent.',
-          delivery: process.env.RESEND_API_KEY ? 'email' : 'webhook',
+          delivery: provider === 'webhook' ? 'webhook' : 'email',
+          provider,
         });
       }
       return res.status(404).json({
@@ -203,23 +311,25 @@ router.post('/forgot-password', async (req, res) => {
     const resetToken = user.createPasswordResetToken(RESET_TTL_MINUTES * 60 * 1000);
     await user.save({ validateBeforeSave: false });
 
-    const delivery = await deliverResetCode({
+    const result = await sendPasswordResetEmail({
       email: user.email,
       name: user.name,
       resetToken,
       expiresMinutes: RESET_TTL_MINUTES,
     });
 
-    if (delivery === 'email' || delivery === 'webhook') {
+    if (result.delivery === 'email' || result.delivery === 'webhook') {
       return res.status(200).json({
         message: 'If an account with that email exists, reset instructions have been sent.',
-        delivery,
+        delivery: result.delivery,
+        provider: result.provider,
       });
     }
 
     return res.status(200).json({
       message: 'Verification code generated. Use this code to set your new password.',
       delivery: 'in_app',
+      provider: 'in_app',
       resetToken,
       expiresInMinutes: RESET_TTL_MINUTES,
     });
@@ -301,4 +411,3 @@ router.get('/me', authenticateJWT, async (req, res) => {
 });
 
 module.exports = router;
-

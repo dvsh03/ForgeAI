@@ -19,7 +19,8 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.9.5",
-    "morgan": "^1.10.0"
+    "morgan": "^1.10.0",
+    "nodemailer": "^10.6.3"
   },
   "devDependencies": {
     "cross-env": "^7.0.3",
@@ -32,4 +33,3 @@
     "node": ">=20.0.0"
   }
 }
-
