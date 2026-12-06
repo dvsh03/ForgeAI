@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BookOpen, Copy, Globe, KeyRound, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import type { Agent, AgentAdapterType, AgentApiKeyItem, CustomTool, Skill } from '../types/models';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
+import ModelSelectorField from './ModelSelectorField';
 
 interface AgentDrawerProps {
   agent: Agent;
@@ -32,6 +33,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
   const [newKeyLabel, setNewKeyLabel] = useState('External MCP Client');
   const [revealedToken, setRevealedToken] = useState('');
   const [saving, setSaving] = useState(false);
+  const [adapterDirty, setAdapterDirty] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [revisions, setRevisions] = useState<Array<{ _id: string; changedKeys: string[]; createdAt: string }>>([]);
 
@@ -48,6 +50,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
     setSelectedSkillIds(agent.skillIds || []);
     setSelectedToolIds(agent.customToolIds || []);
     setEnableBuiltinWebTools(agent.enableBuiltinWebTools !== false);
+    setAdapterDirty(false);
     setRevealedToken('');
     setErrorMessage('');
   }, [agent]);
@@ -88,6 +91,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
       setAutoHeartbeatEnabled(Boolean(updated.adapterConfig.autoHeartbeatEnabled));
       setSelectedToolIds(updated.customToolIds || []);
       setEnableBuiltinWebTools(updated.enableBuiltinWebTools !== false);
+      setAdapterDirty(false);
       onUpdated(updated);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to roll back agent configuration.');
@@ -208,7 +212,10 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
             <label className="block text-xs text-zinc-400">AI Provider Adapter
               <select
                 value={adapterType}
-                onChange={(e) => setAdapterType(e.target.value as AgentAdapterType)}
+                onChange={(e) => {
+                  setAdapterDirty(true);
+                  setAdapterType(e.target.value as AgentAdapterType);
+                }}
                 className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200"
               >
                 <option value="groq_llm">Groq</option>
@@ -218,22 +225,29 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
                 <option value="http_webhook">HTTP Webhook</option>
               </select>
             </label>
-            <label className="block text-xs text-zinc-400">Model
-              <input value={model} onChange={(e) => setModel(e.target.value)} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200" />
-            </label>
+            <ModelSelectorField
+              companyId={agent.companyId}
+              adapterType={adapterType}
+              baseUrl={baseUrl}
+              secretKeyName={secretKeyName}
+              value={model}
+              onChange={setModel}
+              autoFillOnAdapterChange={adapterDirty}
+              className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200"
+            />
             {adapterType === 'openai_compatible' && (
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-xs text-zinc-400">Base URL
-                  <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://openrouter.ai/api/v1" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                  <input value={baseUrl} onChange={(e) => { setAdapterDirty(true); setBaseUrl(e.target.value); }} placeholder="https://openrouter.ai/api/v1" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
                 </label>
                 <label className="block text-xs text-zinc-400">Vault Secret Key Name
-                  <input value={secretKeyName} onChange={(e) => setSecretKeyName(e.target.value.toUpperCase())} placeholder="OPENROUTER_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                  <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="OPENROUTER_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
                 </label>
               </div>
             )}
             {adapterType === 'anthropic_llm' && (
               <label className="block text-xs text-zinc-400">Vault Secret Key Name
-                <input value={secretKeyName} onChange={(e) => setSecretKeyName(e.target.value.toUpperCase())} placeholder="ANTHROPIC_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="ANTHROPIC_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
               </label>
             )}
             {adapterType === 'http_webhook' && (

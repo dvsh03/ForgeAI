@@ -150,6 +150,68 @@ const getDecryptedSecret = async (companyId, keyName) => {
 };
 
 /**
+ * Resolves the next available key slot when auto-naming multiple keys for a provider
+ * (e.g. GEMINI_API_KEY -> GEMINI_API_KEY_2 -> GEMINI_API_KEY_3).
+ */
+const resolveNextAvailableKeyName = async (companyId, baseKeyName) => {
+  const normalizedBase = baseKeyName.trim().toUpperCase();
+  const escaped = normalizedBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingDocs = await CompanySecret.find({
+    companyId,
+    key: new RegExp(`^${escaped}(_\\d+)?$`),
+  })
+    .select('key')
+    .lean();
+
+  const existingSet = new Set(existingDocs.map((d) => d.key));
+  if (!existingSet.has(normalizedBase)) {
+    return normalizedBase;
+  }
+
+  let suffix = 2;
+  while (existingSet.has(`${normalizedBase}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${normalizedBase}_${suffix}`;
+};
+
+/**
+ * Returns all decrypted secrets matching a base key or numbered pool
+ * (e.g. GEMINI_API_KEY, GEMINI_API_KEY_2, ...), ordered with the exact key first.
+ */
+const getDecryptedSecretsByPrefix = async (companyId, baseKeyName) => {
+  const normalizedBase = String(baseKeyName || '').trim().toUpperCase();
+  if (!normalizedBase) return [];
+
+  // Strip trailing _2/_3 suffix if caller pointed at a numbered slot, still prioritizing exact key first
+  const rootBase = normalizedBase.replace(/_\d+$/, '');
+  const escapedRoot = rootBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const docs = await CompanySecret.find({
+    companyId,
+    key: new RegExp(`^${escapedRoot}(_\\d+)?$`),
+  })
+    .select('+encryptedValue +iv +authTag key')
+    .lean();
+
+  if (docs.length === 0) return [];
+
+  docs.sort((a, b) => {
+    if (a.key === normalizedBase && b.key !== normalizedBase) return -1;
+    if (b.key === normalizedBase && a.key !== normalizedBase) return 1;
+    if (a.key === rootBase && b.key !== rootBase) return -1;
+    if (b.key === rootBase && a.key !== rootBase) return 1;
+    const numA = Number((a.key.match(/_(\d+)$/) || [])[1] || 1);
+    const numB = Number((b.key.match(/_(\d+)$/) || [])[1] || 1);
+    return numA - numB;
+  });
+
+  return docs.map((doc) => ({
+    key: doc.key,
+    value: decryptSecret(doc.encryptedValue, doc.iv, doc.authTag),
+  }));
+};
+
+/**
  * Deletes a secret from the company vault.
  */
 const deleteSecret = async (companyId, keyName) => {
@@ -203,6 +265,8 @@ module.exports = {
   storeSecret,
   getMaskedSecrets,
   getDecryptedSecret,
+  getDecryptedSecretsByPrefix,
+  resolveNextAvailableKeyName,
   deleteSecret,
   generateMaskedPreview,
   scrubSensitiveData,

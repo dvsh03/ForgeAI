@@ -129,7 +129,9 @@ async function callGemini({
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Gemini API Error (${response.status}): ${errText}`);
+    const err = new Error(`Gemini API Error (${response.status}): ${errText}`);
+    err.statusCode = response.status;
+    throw err;
   }
 
   const data = await response.json();

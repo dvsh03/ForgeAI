@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download, KeyRound, Plus, Shield, Sparkles, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  KeyRound,
+  Loader2,
+  Plus,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  XCircle,
+} from 'lucide-react';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../lib/api';
 import type { Company, CompanyMember, CompanyRole } from '../types/models';
 import AnimatedDialog from '../components/AnimatedDialog';
@@ -12,6 +26,33 @@ interface SecretRow {
   maskedPreview: string;
   createdAt: string;
 }
+
+interface SecretVerifyState {
+  supported: boolean;
+  valid: boolean | null;
+  provider?: string;
+  status?: number | null;
+  message: string;
+}
+
+const PROVIDER_KEY_PRESETS = [
+  { label: 'Groq', key: 'GROQ_API_KEY' },
+  { label: 'Gemini', key: 'GEMINI_API_KEY' },
+  { label: 'OpenRouter', key: 'OPENROUTER_API_KEY' },
+  { label: 'OpenAI', key: 'OPENAI_API_KEY' },
+  { label: 'Claude', key: 'ANTHROPIC_API_KEY' },
+  { label: 'DeepSeek', key: 'DEEPSEEK_API_KEY' },
+];
+
+const COMMON_SECRET_KEYS = [
+  'GROQ_API_KEY',
+  'GEMINI_API_KEY',
+  'OPENROUTER_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'MISTRAL_API_KEY',
+];
 
 interface SettingsPageProps {
   companyId: string;
@@ -25,7 +66,11 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
   const [secretName, setSecretName] = useState('GROQ_API_KEY');
   const [secretValue, setSecretValue] = useState('');
+  const [verifyBeforeSave, setVerifyBeforeSave] = useState(true);
+  const [autoNumberSlot, setAutoNumberSlot] = useState(true);
   const [secretOpen, setSecretOpen] = useState(false);
+  const [verifyingKey, setVerifyingKey] = useState<string | null>(null);
+  const [verifyStates, setVerifyStates] = useState<Record<string, SecretVerifyState>>({});
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmDeleteName, setConfirmDeleteName] = useState('');
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
@@ -141,6 +186,20 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     }
   };
 
+  const computeNextSlot = (baseKey: string) => {
+    const normalized = baseKey.trim().toUpperCase();
+    if (!normalized) return '';
+    const existingKeys = new Set(secrets.map((s) => s.key));
+    if (!existingKeys.has(normalized)) return normalized;
+    let idx = 2;
+    while (existingKeys.has(`${normalized}_${idx}`)) idx += 1;
+    return `${normalized}_${idx}`;
+  };
+
+  const normalizedSecretInput = secretName.trim().toUpperCase();
+  const keyAlreadyExists = secrets.some((s) => s.key === normalizedSecretInput);
+  const previewAutoKey = computeNextSlot(normalizedSecretInput);
+
   const addSecret = async () => {
     if (!secretValue.trim()) {
       setSecretError('Secret value is required.');
@@ -150,15 +209,61 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     setSecretError('');
     setVaultStatus('');
     try {
-      const response = await apiPost<{ secret: SecretRow }>(`/api/companies/${companyId}/secrets`, { key: secretName, value: secretValue });
-      setSecrets((current) => [...current.filter((item) => item.key !== secretName), response.secret]);
+      const response = await apiPost<{ secret: SecretRow; verification?: SecretVerifyState }>(
+        `/api/companies/${companyId}/secrets`,
+        {
+          key: secretName,
+          value: secretValue,
+          verifyBeforeSave,
+          autoNumber: keyAlreadyExists && autoNumberSlot,
+        },
+      );
+      const savedKey = response.secret.key;
+      setSecrets((current) => [...current.filter((item) => item.key !== savedKey), response.secret]);
+      if (response.verification) {
+        setVerifyStates((prev) => ({
+          ...prev,
+          [savedKey]: response.verification!,
+        }));
+      }
       setSecretValue('');
       setSecretOpen(false);
-      setVaultStatus(`${secretName} saved to the encrypted vault.`);
+      setVaultStatus(
+        response.verification?.valid
+          ? `${savedKey} verified & saved to the encrypted vault.`
+          : `${savedKey} saved to the encrypted vault.`,
+      );
     } catch (error) {
       setSecretError(error instanceof Error ? error.message : 'Unable to save secret.');
     } finally {
       setSavingSecret(false);
+    }
+  };
+
+  const verifySecret = async (key: string) => {
+    setVerifyingKey(key);
+    setVaultStatus('');
+    try {
+      const result = await apiPost<SecretVerifyState & { key: string }>(
+        `/api/companies/${companyId}/secrets/${encodeURIComponent(key)}/verify`,
+      );
+      setVerifyStates((prev) => ({ ...prev, [key]: result }));
+      if (result.valid === true) {
+        toast.success(`${key} is valid`, result.message);
+      } else if (result.valid === false) {
+        toast.error(`${key} is invalid`, result.message);
+      } else {
+        toast.info(`${key} saved`, result.message);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : `Unable to verify ${key}.`;
+      setVerifyStates((prev) => ({
+        ...prev,
+        [key]: { supported: true, valid: false, message: msg },
+      }));
+      toast.error('Verification failed', msg);
+    } finally {
+      setVerifyingKey(null);
     }
   };
 
@@ -168,6 +273,11 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     try {
       await apiDelete(`/api/companies/${companyId}/secrets/${key}`);
       setSecrets((current) => current.filter((item) => item.key !== key));
+      setVerifyStates((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       setVaultStatus(`${key} removed from vault.`);
     } catch (error) {
       setVaultStatus(error instanceof Error ? error.message : `Unable to remove ${key}.`);
@@ -267,15 +377,59 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
             <h2 className="text-sm font-semibold text-zinc-200">Encrypted Secrets Vault</h2>
           </div>
           <div className="mt-4 space-y-2">
-            {secrets.map((secret) => (
-              <div key={secret._id} className="flex items-center rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5">
-                <div className="flex-1">
-                  <p className="font-mono text-xs text-zinc-300">{secret.key}</p>
-                  <p className="mt-1 font-mono text-[10px] text-zinc-500">{secret.maskedPreview}</p>
+            {secrets.map((secret) => {
+              const vState = verifyStates[secret.key];
+              const isVerifying = verifyingKey === secret.key;
+              return (
+                <div key={secret._id} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-mono text-xs text-zinc-300">{secret.key}</p>
+                      {vState && vState.valid === true && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Valid
+                        </span>
+                      )}
+                      {vState && vState.valid === false && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                          <XCircle className="h-3 w-3" />
+                          Invalid{vState.status ? ` (${vState.status})` : ''}
+                        </span>
+                      )}
+                      {vState && vState.valid === null && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                          Custom Key
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 font-mono text-[10px] text-zinc-500">{secret.maskedPreview}</p>
+                    {vState && (
+                      <p className={`mt-1 text-[10px] ${vState.valid === false ? 'text-red-400' : vState.valid === true ? 'text-emerald-400' : 'text-zinc-400'}`}>
+                        {vState.message}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isVerifying}
+                      onClick={() => void verifySecret(secret.key)}
+                      title={`Verify ${secret.key} against provider`}
+                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-violet-500/50 hover:text-violet-300 disabled:opacity-50"
+                    >
+                      {isVerifying ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3 w-3 text-violet-400" />
+                      )}
+                      {isVerifying ? 'Checking...' : 'Verify'}
+                    </button>
+                    <button type="button" onClick={() => removeSecret(secret.key)} className="rounded-md p-2 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
+                  </div>
                 </div>
-                <button type="button" onClick={() => removeSecret(secret.key)} className="rounded-md p-2 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
-              </div>
-            ))}
+              );
+            })}
             {secrets.length === 0 && (
               <p className="rounded-lg border border-dashed border-zinc-800 px-3 py-4 text-center text-xs text-zinc-500">
                 No secrets stored yet. Add GROQ_API_KEY or GEMINI_API_KEY.
@@ -487,16 +641,75 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
           }}
         >
           <form onSubmit={(event) => { event.preventDefault(); void addSecret(); }} className="space-y-4 p-5">
+            <div>
+              <p className="mb-1.5 text-xs text-zinc-400">Quick-pick AI provider</p>
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_KEY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => {
+                      setSecretName(preset.key);
+                      setAutoNumberSlot(true);
+                    }}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      normalizedSecretInput === preset.key
+                        ? 'border-violet-500 bg-violet-600/20 text-violet-200'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="block text-xs text-zinc-400">Secret key name
-              <input required minLength={2} maxLength={64} pattern="[A-Za-z0-9_]+" value={secretName} onChange={(event) => setSecretName(event.target.value.toUpperCase())} placeholder="GROQ_API_KEY" className="dialog-input font-mono" />
+              <input
+                required
+                minLength={2}
+                maxLength={64}
+                pattern="[A-Za-z0-9_]+"
+                list="common-vault-keys"
+                value={secretName}
+                onChange={(event) => setSecretName(event.target.value.toUpperCase())}
+                placeholder="GROQ_API_KEY"
+                className="dialog-input font-mono"
+              />
+              <datalist id="common-vault-keys">
+                {COMMON_SECRET_KEYS.map((k) => (
+                  <option key={k} value={k} />
+                ))}
+              </datalist>
             </label>
+            {keyAlreadyExists && (
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-violet-950/20 px-3 py-2 text-xs text-violet-200">
+                <span>
+                  Auto-add as backup slot (<code className="font-mono text-cyan-300">{previewAutoKey}</code>) for key pool failover
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoNumberSlot}
+                  onChange={(event) => setAutoNumberSlot(event.target.checked)}
+                  className="h-4 w-4 shrink-0 accent-violet-600"
+                />
+              </label>
+            )}
             <label className="block text-xs text-zinc-400">Secret value
               <input required type="password" autoComplete="new-password" value={secretValue} onChange={(event) => setSecretValue(event.target.value)} placeholder="Paste API key or token" className="dialog-input" />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2.5 text-xs text-zinc-300">
+              <span>Verify key with provider before saving</span>
+              <input
+                type="checkbox"
+                checked={verifyBeforeSave}
+                onChange={(event) => setVerifyBeforeSave(event.target.checked)}
+                className="h-4 w-4 accent-violet-600"
+              />
             </label>
             {secretError && <p role="alert" className="text-xs text-red-400">{secretError}</p>}
             <div className="flex justify-end gap-2 border-t border-zinc-800 pt-4">
               <button type="button" disabled={savingSecret} onClick={() => setSecretOpen(false)} className="rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800">Cancel</button>
-              <button type="submit" disabled={savingSecret} className="rounded-md bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">{savingSecret ? 'Saving...' : 'Save Secret'}</button>
+              <button type="submit" disabled={savingSecret} className="rounded-md bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">{savingSecret ? (verifyBeforeSave ? 'Verifying & Saving...' : 'Saving...') : (verifyBeforeSave ? 'Verify & Save' : 'Save Secret')}</button>
             </div>
           </form>
         </AnimatedDialog>

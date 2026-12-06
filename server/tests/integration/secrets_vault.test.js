@@ -5,6 +5,12 @@ const CompanySecret = require('../../src/models/CompanySecret');
 describe('Secrets Vault Endpoints (Integration Tests)', () => {
   let userToken;
   let companyId;
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
 
   beforeEach(async () => {
     // Register user
@@ -100,6 +106,149 @@ describe('Secrets Vault Endpoints (Integration Tests)', () => {
       .set('Authorization', `Bearer ${userToken}`);
 
     expect(listRes.body.secrets.length).toBe(0);
+  });
+
+  test('POST /api/companies/:cid/secrets/:key/verify and verifyBeforeSave validate keys without leaking secrets', async () => {
+    const validGroqKey = 'gsk_valid_secret_abc123456789';
+    const invalidGeminiKey = 'FDGA_fake_invalid_key_BF5#';
+
+    global.fetch = jest.fn(async (url, opts) => {
+      if (url === 'https://api.groq.com/openai/v1/models') {
+        expect(opts.headers.Authorization).toBe(`Bearer ${validGroqKey}`);
+        return { ok: true, status: 200, json: async () => ({ data: [] }) };
+      }
+      if (url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+        expect(opts.headers['x-goog-api-key']).toBe(invalidGeminiKey);
+        return {
+          ok: false,
+          status: 400,
+          text: async () => `API key not valid (${invalidGeminiKey})`,
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    // Save with verifyBeforeSave=true succeeds when provider returns 200
+    const saveGroqRes = await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GROQ_API_KEY', value: validGroqKey, verifyBeforeSave: true });
+    expect(saveGroqRes.status).toBe(201);
+    expect(saveGroqRes.body.verification.valid).toBe(true);
+    expect(JSON.stringify(saveGroqRes.body)).not.toContain(validGroqKey);
+
+    // Save with verifyBeforeSave=true blocks invalid key (400) before storing
+    const badSaveRes = await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: invalidGeminiKey, verifyBeforeSave: true });
+    expect(badSaveRes.status).toBe(400);
+    expect(badSaveRes.body.verification.valid).toBe(false);
+    expect(JSON.stringify(badSaveRes.body)).not.toContain(invalidGeminiKey);
+
+    // Save without verifyBeforeSave, then click Verify button endpoint -> returns valid: false without leaking key
+    await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: invalidGeminiKey, verifyBeforeSave: false });
+
+    const verifyStoredBad = await request(app)
+      .post(`/api/companies/${companyId}/secrets/GEMINI_API_KEY/verify`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(verifyStoredBad.status).toBe(200);
+    expect(verifyStoredBad.body.valid).toBe(false);
+    expect(verifyStoredBad.body.status).toBe(400);
+    expect(JSON.stringify(verifyStoredBad.body)).not.toContain(invalidGeminiKey);
+
+    const verifyStoredGood = await request(app)
+      .post(`/api/companies/${companyId}/secrets/GROQ_API_KEY/verify`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(verifyStoredGood.status).toBe(200);
+    expect(verifyStoredGood.body.valid).toBe(true);
+    expect(JSON.stringify(verifyStoredGood.body)).not.toContain(validGroqKey);
+  });
+
+  test('autoNumber creates sequential provider key slots (_2, _3) and supports prefix verification', async () => {
+    const k1 = 'AIza_first_valid_1111';
+    const k2 = 'AIza_second_valid_2222';
+    const k3 = 'AIza_third_valid_3333';
+
+    global.fetch = jest.fn(async (url) => {
+      expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+      return { ok: true, status: 200, json: async () => ({ models: [] }) };
+    });
+
+    const r1 = await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: k1, autoNumber: true, verifyBeforeSave: true });
+    expect(r1.status).toBe(201);
+    expect(r1.body.secret.key).toBe('GEMINI_API_KEY');
+
+    const r2 = await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: k2, autoNumber: true, verifyBeforeSave: true });
+    expect(r2.status).toBe(201);
+    expect(r2.body.secret.key).toBe('GEMINI_API_KEY_2');
+
+    const r3 = await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: k3, autoNumber: true });
+    expect(r3.status).toBe(201);
+    expect(r3.body.secret.key).toBe('GEMINI_API_KEY_3');
+
+    // Verify numbered slot uses prefix matcher cleanly
+    const verifySlot2 = await request(app)
+      .post(`/api/companies/${companyId}/secrets/GEMINI_API_KEY_2/verify`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(verifySlot2.status).toBe(200);
+    expect(verifySlot2.body.valid).toBe(true);
+    expect(verifySlot2.body.provider).toBe('Google Gemini');
+  });
+
+  test('GET /api/companies/:cid/secrets/models discovers live models from Vault key and falls back to curated defaults', async () => {
+    // 1. Without Vault key -> returns curated recommendations cleanly
+    const curatedRes = await request(app)
+      .get(`/api/companies/${companyId}/secrets/models?adapterType=groq_llm`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(curatedRes.status).toBe(200);
+    expect(curatedRes.body.source).toBe('curated');
+    expect(curatedRes.body.recommendedModel).toBe('llama-3.3-70b-versatile');
+    expect(curatedRes.body.models.length).toBeGreaterThan(0);
+
+    // 2. With Vault key -> fetches live models via provider /models endpoint
+    const gemKey = 'AIza_live_model_list_key_999';
+    await request(app)
+      .post(`/api/companies/${companyId}/secrets`)
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ key: 'GEMINI_API_KEY', value: gemKey });
+
+    global.fetch = jest.fn(async (url, opts) => {
+      expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+      expect(opts.headers['x-goog-api-key']).toBe(gemKey);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+          ],
+        }),
+      };
+    });
+
+    const liveRes = await request(app)
+      .get(`/api/companies/${companyId}/secrets/models?adapterType=gemini_llm`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(liveRes.status).toBe(200);
+    expect(liveRes.body.source).toBe('live');
+    expect(liveRes.body.models).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro']);
+    expect(liveRes.body.recommendedModel).toBe('gemini-2.5-flash');
+    expect(JSON.stringify(liveRes.body)).not.toContain(gemKey);
   });
 });
 

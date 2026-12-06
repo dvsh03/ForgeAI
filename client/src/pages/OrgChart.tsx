@@ -5,6 +5,7 @@ import type { Agent, AgentAdapterType, AgentRole } from '../types/models';
 import { apiDelete, apiGet, apiPost } from '../lib/api';
 import AgentDrawer from '../components/AgentDrawer';
 import AnimatedDialog from '../components/AnimatedDialog';
+import ModelSelectorField from '../components/ModelSelectorField';
 import RunConsole from '../components/RunConsole';
 
 export default function OrgChart({ companyId }: { companyId: string }) {
@@ -293,9 +294,15 @@ export default function OrgChart({ companyId }: { companyId: string }) {
                 <input type="url" value={hireForm.webhookUrl} onChange={(e) => setHireForm({ ...hireForm, webhookUrl: e.target.value })} placeholder="https://your-agent.example.com/run" className="dialog-input font-mono" />
               </label>
             )}
-            <label className="block text-xs text-zinc-400">Model
-              <input required value={hireForm.model} onChange={(event) => setHireForm({ ...hireForm, model: event.target.value })} className="dialog-input" />
-            </label>
+            <ModelSelectorField
+              companyId={companyId}
+              adapterType={hireForm.adapterType}
+              baseUrl={hireForm.baseUrl}
+              secretKeyName={hireForm.secretKeyName}
+              value={hireForm.model}
+              onChange={(nextModel) => setHireForm((prev) => ({ ...prev, model: nextModel }))}
+              autoFillOnAdapterChange
+            />
             {hireError && <p role="alert" className="text-xs text-red-400">{hireError}</p>}
             <div className="flex justify-end gap-2 border-t border-zinc-800 pt-4">
               <button type="button" onClick={() => setHireOpen(false)} className="rounded-md border border-zinc-700 px-3 py-2 text-xs text-zinc-300 hover:bg-zinc-800">Cancel</button>

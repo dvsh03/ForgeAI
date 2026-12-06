@@ -4,7 +4,10 @@ const { callOpenAICompatible, isLocalEndpoint } = require('./openaiCompatibleAda
 const { callAnthropic } = require('./anthropicAdapter');
 const { callWebhook } = require('./webhookAdapter');
 const { AGENT_TOOLS } = require('./toolsSchema');
-const { getDecryptedSecret } = require('../services/vault');
+const {
+  getDecryptedSecret,
+  getDecryptedSecretsByPrefix,
+} = require('../services/vault');
 const { validateExternalUrl } = require('../utils/ssrfGuard');
 
 const ALLOWED_ENV_LLM_KEYS = new Set([
@@ -44,22 +47,63 @@ function isKnownLlmHost(baseUrl = '') {
 }
 
 /**
- * Resolves an API key for an adapter: prefers the company's encrypted Vault,
+ * Resolves a prioritized list of { key, value } entries for an adapter.
+ * Prefers all matching keys in the company's encrypted Vault (e.g. GEMINI_API_KEY, GEMINI_API_KEY_2...),
  * and ONLY allows server env fallback for explicitly allowlisted LLM keys on known official hosts.
- * Never permits reading arbitrary server env vars (JWT_SECRET, ENCRYPTION_KEY, MONGO_URI, etc.).
  */
-async function resolveAdapterSecret({ companyId, keyName, baseUrl = '' }) {
+async function resolveAdapterKeyPool({ companyId, keyName, baseUrl = '' }) {
   const normalizedKey = String(keyName || '').trim().toUpperCase();
-  if (!normalizedKey) return '';
+  if (!normalizedKey) return [];
 
-  const vaultSecret = await getDecryptedSecret(companyId, normalizedKey);
-  if (vaultSecret) return vaultSecret;
-
-  if (ALLOWED_ENV_LLM_KEYS.has(normalizedKey) && isKnownLlmHost(baseUrl)) {
-    return process.env[normalizedKey] || '';
+  const vaultEntries = await getDecryptedSecretsByPrefix(companyId, normalizedKey);
+  if (vaultEntries.length > 0) {
+    return vaultEntries;
   }
 
-  return '';
+  const rootBase = normalizedKey.replace(/_\d+$/, '');
+  if (ALLOWED_ENV_LLM_KEYS.has(rootBase) && isKnownLlmHost(baseUrl)) {
+    const envVal = process.env[rootBase] || '';
+    if (envVal) {
+      return [{ key: rootBase, value: envVal }];
+    }
+  }
+
+  return [];
+}
+
+function isKeyFailoverError(err) {
+  if (!err) return false;
+  const code = Number(err.statusCode);
+  if ([401, 403, 429, 503].includes(code)) return true;
+  return /\((401|403|429|503)\)/.test(String(err.message || ''));
+}
+
+async function callWithKeyPool({ keys, invokeFn, onLog, allowEmptyKey = false }) {
+  const candidates = keys.length > 0 ? keys : allowEmptyKey ? [{ key: 'LOCAL', value: '' }] : [];
+  if (candidates.length === 0) {
+    return invokeFn('');
+  }
+
+  let lastErr;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const entry = candidates[i];
+    try {
+      return await invokeFn(entry.value, entry.key);
+    } catch (err) {
+      lastErr = err;
+      const hasMore = i < candidates.length - 1;
+      if (hasMore && isKeyFailoverError(err)) {
+        const nextEntry = candidates[i + 1];
+        onLog(
+          'WARN',
+          `API key [${entry.key}] hit limit/auth error. Auto-switching to [${nextEntry.key}]...`
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 /**
@@ -157,19 +201,25 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
     });
     const resolvedModel = model || 'gpt-4o-mini';
     const keyName = configuredSecretKey || inferSecretKeyName(resolvedBaseUrl);
-    const apiKey = await resolveAdapterSecret({
+    const keyPool = await resolveAdapterKeyPool({
       companyId,
       keyName,
       baseUrl: resolvedBaseUrl,
     });
 
     onLog('SYSTEM', `Invoking OpenAI-compatible model (${resolvedModel}) via ${resolvedBaseUrl}...`);
-    const result = await callOpenAICompatible({
-      apiKey,
-      baseUrl: resolvedBaseUrl,
-      model: resolvedModel,
-      messages,
-      tools,
+    const result = await callWithKeyPool({
+      keys: keyPool,
+      allowEmptyKey: isLocalEndpoint(resolvedBaseUrl),
+      onLog,
+      invokeFn: (apiKey) =>
+        callOpenAICompatible({
+          apiKey,
+          baseUrl: resolvedBaseUrl,
+          model: resolvedModel,
+          messages,
+          tools,
+        }),
     });
 
     const costMicrocents = calculateCostMicrocents(
@@ -192,18 +242,23 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
   if (adapterType === 'anthropic_llm') {
     const resolvedModel = model || 'claude-3-5-sonnet-latest';
     const keyName = configuredSecretKey || 'ANTHROPIC_API_KEY';
-    const apiKey = await resolveAdapterSecret({
+    const keyPool = await resolveAdapterKeyPool({
       companyId,
       keyName,
       baseUrl: 'https://api.anthropic.com',
     });
 
     onLog('SYSTEM', `Invoking Anthropic Claude (${resolvedModel})...`);
-    const result = await callAnthropic({
-      apiKey,
-      model: resolvedModel,
-      messages,
-      tools,
+    const result = await callWithKeyPool({
+      keys: keyPool,
+      onLog,
+      invokeFn: (apiKey) =>
+        callAnthropic({
+          apiKey,
+          model: resolvedModel,
+          messages,
+          tools,
+        }),
     });
 
     const costMicrocents = calculateCostMicrocents(
@@ -221,20 +276,33 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
     };
   }
 
-  // Check available keys for Groq / Gemini
-  const groqKey = (await getDecryptedSecret(companyId, 'GROQ_API_KEY')) || process.env.GROQ_API_KEY;
-  const geminiKey = (await getDecryptedSecret(companyId, 'GEMINI_API_KEY')) || process.env.GEMINI_API_KEY;
+  // Check available key pools for Groq / Gemini
+  const groqKeyPool = await resolveAdapterKeyPool({
+    companyId,
+    keyName: configuredSecretKey && adapterType === 'groq_llm' ? configuredSecretKey : 'GROQ_API_KEY',
+    baseUrl: 'https://api.groq.com',
+  });
+  const geminiKeyPool = await resolveAdapterKeyPool({
+    companyId,
+    keyName: configuredSecretKey && adapterType === 'gemini_llm' ? configuredSecretKey : 'GEMINI_API_KEY',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+  });
 
   // Auto-route to Gemini if Groq key is absent but Gemini key is available
   const defaultGeminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  if (adapterType === 'groq_llm' && !groqKey && geminiKey) {
+  if (adapterType === 'groq_llm' && groqKeyPool.length === 0 && geminiKeyPool.length > 0) {
     const selectedGeminiModel = model && model.includes('gemini') ? model : defaultGeminiModel;
     onLog('SYSTEM', `No GROQ_API_KEY found in vault/env. Auto-routing to Google Gemini (${selectedGeminiModel})...`);
-    const result = await callGemini({
-      apiKey: geminiKey,
-      model: selectedGeminiModel,
-      messages,
-      tools,
+    const result = await callWithKeyPool({
+      keys: geminiKeyPool,
+      onLog,
+      invokeFn: (apiKey) =>
+        callGemini({
+          apiKey,
+          model: selectedGeminiModel,
+          messages,
+          tools,
+        }),
     });
 
     const costMicrocents = calculateCostMicrocents(
@@ -252,16 +320,21 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
     };
   }
 
-  // 4. Groq LLM Adapter Execution with Auto 429 Failover
+  // 4. Groq LLM Adapter Execution with Multi-Key Pool & Auto 429 Failover to Gemini
   if (adapterType === 'groq_llm') {
     const selectedGroqModel = model || 'llama-3.3-70b-versatile';
     try {
       onLog('SYSTEM', `Invoking Groq LLM (${selectedGroqModel})...`);
-      const result = await callGroq({
-        apiKey: groqKey,
-        model: selectedGroqModel,
-        messages,
-        tools,
+      const result = await callWithKeyPool({
+        keys: groqKeyPool,
+        onLog,
+        invokeFn: (apiKey) =>
+          callGroq({
+            apiKey,
+            model: selectedGroqModel,
+            messages,
+            tools,
+          }),
       });
 
       const costMicrocents = calculateCostMicrocents(
@@ -282,13 +355,18 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
         onLog('WARN', `Groq 429 Rate Limit encountered. Waiting 2s before failover to Gemini...`);
         await new Promise((resolve) => setTimeout(resolve, 2000));
 
-        if (geminiKey) {
+        if (geminiKeyPool.length > 0) {
           onLog('SYSTEM', `Failing over execution to Google Gemini (${defaultGeminiModel})...`);
-          const geminiResult = await callGemini({
-            apiKey: geminiKey,
-            model: defaultGeminiModel,
-            messages,
-            tools,
+          const geminiResult = await callWithKeyPool({
+            keys: geminiKeyPool,
+            onLog,
+            invokeFn: (apiKey) =>
+              callGemini({
+                apiKey,
+                model: defaultGeminiModel,
+                messages,
+                tools,
+              }),
           });
 
           const costMicrocents = calculateCostMicrocents(
@@ -313,15 +391,20 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
     }
   }
 
-  // 5. Gemini LLM Direct Adapter
+  // 5. Gemini LLM Direct Adapter (supports GEMINI_API_KEY pool auto-rotation)
   if (adapterType === 'gemini_llm') {
     const selectedGeminiModel = model || defaultGeminiModel;
     onLog('SYSTEM', `Invoking Gemini LLM (${selectedGeminiModel})...`);
-    const result = await callGemini({
-      apiKey: geminiKey,
-      model: selectedGeminiModel,
-      messages,
-      tools,
+    const result = await callWithKeyPool({
+      keys: geminiKeyPool,
+      onLog,
+      invokeFn: (apiKey) =>
+        callGemini({
+          apiKey,
+          model: selectedGeminiModel,
+          messages,
+          tools,
+        }),
     });
 
     const costMicrocents = calculateCostMicrocents(

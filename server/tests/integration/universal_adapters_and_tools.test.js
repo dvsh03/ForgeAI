@@ -812,4 +812,98 @@ describe('Universal LLM Adapters & Dynamic Custom Tools / External MCP Integrati
     expect(enableRes.status).toBe(200);
     expect(enableRes.body.enableBuiltinWebTools).toBe(true);
   });
+
+  it('auto-rotates across multiple numbered Vault keys (key_1 -> key_2) on 429/401 failover', async () => {
+    await request(app)
+      .post(`/api/companies/${companyAId}/secrets`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ key: 'OPENROUTER_API_KEY', value: 'or-key-1-rate-limited' });
+    await request(app)
+      .post(`/api/companies/${companyAId}/secrets`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ key: 'OPENROUTER_API_KEY', value: 'or-key-2-healthy', autoNumber: true });
+
+    await request(app)
+      .post(`/api/companies/${companyAId}/secrets`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ key: 'GEMINI_API_KEY', value: 'gem-key-1-expired' });
+    await request(app)
+      .post(`/api/companies/${companyAId}/secrets`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ key: 'GEMINI_API_KEY', value: 'gem-key-2-healthy', autoNumber: true });
+
+    const seenOpenRouterAuth = [];
+    const seenGeminiKeys = [];
+    global.fetch = jest.fn(async (url, opts) => {
+      if (url === 'https://openrouter.ai/api/v1/chat/completions') {
+        seenOpenRouterAuth.push(opts.headers.Authorization);
+        if (opts.headers.Authorization === 'Bearer or-key-1-rate-limited') {
+          return { ok: false, status: 429, text: async () => 'Rate limit hit' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: 'Success from OpenRouter key #2', tool_calls: [] } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        };
+      }
+      if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+        const headerKey = opts.headers['x-goog-api-key'];
+        seenGeminiKeys.push(headerKey);
+        if (headerKey === 'gem-key-1-expired') {
+          return { ok: false, status: 401, text: async () => 'Invalid API key' };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: 'Success from Gemini key #2' }] } }],
+            usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 8, totalTokenCount: 20 },
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const orAgent = await Agent.create({
+      companyId: companyAId,
+      name: 'Pool OpenRouter',
+      role: 'researcher',
+      adapter: 'openai_compatible',
+      model: 'meta-llama/llama-3.3-70b-instruct:free',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    });
+
+    const orLogs = [];
+    const orRes = await executeAdapter({
+      agent: orAgent,
+      messages: [{ role: 'user', content: 'hi' }],
+      onLog: (lvl, msg) => orLogs.push({ lvl, msg }),
+    });
+    expect(orRes.content).toBe('Success from OpenRouter key #2');
+    expect(seenOpenRouterAuth).toEqual(['Bearer or-key-1-rate-limited', 'Bearer or-key-2-healthy']);
+    expect(orLogs.some((l) => l.msg.includes('OPENROUTER_API_KEY') && l.msg.includes('OPENROUTER_API_KEY_2'))).toBe(true);
+    expect(JSON.stringify(orLogs)).not.toContain('or-key-1-rate-limited');
+
+    const gemAgent = await Agent.create({
+      companyId: companyAId,
+      name: 'Pool Gemini',
+      role: 'engineer',
+      adapter: 'gemini_llm',
+      model: 'gemini-3.5-flash-lite',
+    });
+
+    const gemLogs = [];
+    const gemRes = await executeAdapter({
+      agent: gemAgent,
+      messages: [{ role: 'user', content: 'hi' }],
+      onLog: (lvl, msg) => gemLogs.push({ lvl, msg }),
+    });
+    expect(gemRes.content).toBe('Success from Gemini key #2');
+    expect(seenGeminiKeys).toEqual(['gem-key-1-expired', 'gem-key-2-healthy']);
+    expect(gemLogs.some((l) => l.msg.includes('GEMINI_API_KEY') && l.msg.includes('GEMINI_API_KEY_2'))).toBe(true);
+    expect(JSON.stringify(gemLogs)).not.toContain('gem-key-1-expired');
+  });
 });
