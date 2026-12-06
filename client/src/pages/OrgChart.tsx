@@ -7,6 +7,7 @@ import AgentDrawer from '../components/AgentDrawer';
 import AnimatedDialog from '../components/AnimatedDialog';
 import ModelSelectorField from '../components/ModelSelectorField';
 import RunConsole from '../components/RunConsole';
+import VaultKeySelector from '../components/VaultKeySelector';
 
 export default function OrgChart({ companyId }: { companyId: string }) {
   const queryClient = useQueryClient();
@@ -231,6 +232,21 @@ export default function OrgChart({ companyId }: { companyId: string }) {
                   {agents.map((agent) => <option key={agent._id} value={agent._id}>{agent.name}</option>)}
                 </select>
               </label>
+            </div>
+            <VaultKeySelector
+              companyId={companyId}
+              value={hireForm.secretKeyName}
+              refreshTrigger={hireOpen}
+              onSelect={(sel) =>
+                setHireForm((prev) => ({
+                  ...prev,
+                  secretKeyName: sel.secretKeyName,
+                  ...(sel.adapterType ? { adapterType: sel.adapterType } : {}),
+                  ...(sel.baseUrl !== undefined ? { baseUrl: sel.baseUrl } : {}),
+                }))
+              }
+            />
+            <div className="grid grid-cols-2 gap-3">
               <label className="text-xs text-zinc-400">AI adapter
                 <select value={hireForm.adapterType} onChange={(event) => {
                   const adapterType = event.target.value as AgentAdapterType;

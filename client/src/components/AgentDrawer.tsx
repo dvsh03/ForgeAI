@@ -3,6 +3,7 @@ import { BookOpen, Copy, Globe, KeyRound, Plus, RotateCcw, Save, Trash2, X } fro
 import type { Agent, AgentAdapterType, AgentApiKeyItem, CustomTool, Skill } from '../types/models';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import ModelSelectorField from './ModelSelectorField';
+import VaultKeySelector from './VaultKeySelector';
 
 interface AgentDrawerProps {
   agent: Agent;
@@ -209,6 +210,18 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
         )}
         {tab === 'budget' && (
           <div className="space-y-4">
+            <VaultKeySelector
+              companyId={agent.companyId}
+              value={secretKeyName}
+              refreshTrigger={tab === 'budget'}
+              onSelect={(sel) => {
+                setAdapterDirty(true);
+                setSecretKeyName(sel.secretKeyName);
+                if (sel.adapterType) setAdapterType(sel.adapterType);
+                if (sel.baseUrl !== undefined) setBaseUrl(sel.baseUrl);
+              }}
+              className="mt-1.5 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200"
+            />
             <label className="block text-xs text-zinc-400">AI Provider Adapter
               <select
                 value={adapterType}
