@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
-const { Issue, IssueComment, Agent, Goal, Project } = require('../models');
+const { Issue, IssueComment, Agent, Goal, Project, WakeupQueue } = require('../models');
 const { checkoutIssue } = require('../services/issueLockService');
 const {
   getUnfinishedBlockers,
@@ -608,6 +608,36 @@ Respond ONLY in valid JSON matching this exact structure:
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── DELETE /api/issues/:id ───────────────────────────────────
+router.delete('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
+  try {
+    const issue = req.issue;
+    if (
+      issue.lockedByRunId &&
+      issue.lockExpiresAt &&
+      new Date(issue.lockExpiresAt).getTime() > Date.now()
+    ) {
+      return res.status(409).json({
+        error: 'Cannot delete an issue while an active agent run holds a lock on it.',
+      });
+    }
+
+    const companyId = issue.companyId;
+    const issueId = issue._id;
+
+    await Promise.all([
+      IssueComment.deleteMany({ companyId, issueId }),
+      Issue.updateMany({ companyId, blockedBy: issueId }, { $pull: { blockedBy: issueId } }),
+      WakeupQueue.deleteMany({ companyId, targetIssueId: issueId, status: 'queued' }),
+    ]);
+
+    await issue.deleteOne();
+    return res.status(200).json({ deleted: true, issueId: issueId.toString() });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 

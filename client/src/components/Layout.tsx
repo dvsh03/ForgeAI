@@ -42,6 +42,7 @@ import {
 import { apiPost, checkBackendHealth } from '../lib/api';
 import type { Company } from '../types/models';
 import AnimatedDialog from './AnimatedDialog';
+import DemoGuideModal from './DemoGuideModal';
 import { useToast } from './ToastProvider';
 
 export type AppRoute =
@@ -94,7 +95,7 @@ export default function Layout({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [seeding, setSeeding] = useState(false);
+  const [demoGuideOpen, setDemoGuideOpen] = useState(false);
 
   const [newName, setNewName] = useState('');
   const [newPrefix, setNewPrefix] = useState('PAP');
@@ -180,32 +181,7 @@ export default function Layout({
     }
   };
 
-  // ── 1-Click Load Demo Company Handler (Day 13) ────────────
-  const handleLoadDemo = async () => {
-    if (!activeCompanyId) return;
-    setSeeding(true);
-    try {
-      await apiPost(`/api/companies/${activeCompanyId}/seed-demo`);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['issues'] }),
-        queryClient.invalidateQueries({ queryKey: ['agents'] }),
-        queryClient.invalidateQueries({ queryKey: ['goals'] }),
-      ]);
-      window.dispatchEvent(new CustomEvent('company:seeded'));
-      toast.success(
-        'Demo Company Seeded',
-        'Loaded 4 AI agents, 2 goals, and 3 starter issues.',
-      );
-    } catch (err) {
-      toast.error(
-        'Failed to seed demo company',
-        err instanceof Error ? err.message : undefined,
-      );
-    } finally {
-      setSeeding(false);
-    }
-  };
-
+  // ── Nav items ─────────────────────────────────────────────
   const navItems: Array<{
     id: AppRoute;
     label: string;
@@ -361,21 +337,16 @@ export default function Layout({
             ))}
           </nav>
 
-          {/* 1-Click Load Demo Company Button (Day 13 / UI/UX Brief §2) */}
+          {/* Interactive Demo & Step-by-Step Guide Button */}
           {activeCompanyId && (
             <div className="mb-3">
               <button
                 type="button"
-                onClick={handleLoadDemo}
-                disabled={seeding}
-                className="flex w-full items-center justify-center gap-2 rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-2 text-xs font-medium text-violet-300 transition-colors hover:bg-violet-600/25 disabled:opacity-50"
+                onClick={() => setDemoGuideOpen(true)}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-violet-500/30 bg-violet-600/15 px-3 py-2 text-xs font-medium text-violet-300 transition-colors hover:bg-violet-600/25"
               >
-                {seeding ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                )}
-                {seeding ? 'Seeding Demo…' : '+ Load Demo'}
+                <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                Demo &amp; Guide
               </button>
             </div>
           )}
@@ -499,6 +470,14 @@ export default function Layout({
             </div>
           </form>
         </AnimatedDialog>
+      )}
+
+      {demoGuideOpen && activeCompanyId && (
+        <DemoGuideModal
+          companyId={activeCompanyId}
+          onClose={() => setDemoGuideOpen(false)}
+          onNavigate={onNavigate}
+        />
       )}
     </div>
   );
