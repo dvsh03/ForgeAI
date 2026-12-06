@@ -1,5 +1,5 @@
 const express = require('express');
-const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+const { authenticateJWT, requireCompanyMember, requireCompanyAdmin } = require('../middleware/auth');
 const vaultService = require('../services/vault');
 const { recordActivity } = require('../middleware/auditLog');
 
@@ -31,7 +31,7 @@ router.get('/', async (req, res) => {
  * @desc    Securely encrypt (AES-256-GCM) and store or update an API key in the vault
  * @access  Private (Company Member)
  */
-router.post('/', async (req, res) => {
+router.post('/', requireCompanyAdmin, async (req, res) => {
   try {
     const { key, value } = req.body;
 
@@ -90,7 +90,7 @@ router.post('/', async (req, res) => {
  * @desc    Remove an API key from the company vault
  * @access  Private (Company Member)
  */
-router.delete('/:key', async (req, res) => {
+router.delete('/:key', requireCompanyAdmin, async (req, res) => {
   try {
     const keyName = req.params.key.trim().toUpperCase();
     const deleted = await vaultService.deleteSecret(req.company._id, keyName);

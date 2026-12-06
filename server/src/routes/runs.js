@@ -59,13 +59,16 @@ router.get('/:id/stream', async (req, res) => {
   let run = null;
   if (mongoose.Types.ObjectId.isValid(id)) {
     run = await HeartbeatRun.findById(id);
-    if (run) {
-      req.companyId = run.companyId;
-      await new Promise((resolve, reject) => {
-        requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
-      });
-      if (res.headersSent) return;
+    if (!run) {
+      return res.status(404).json({ error: 'Run not found' });
     }
+    req.companyId = run.companyId;
+    await new Promise((resolve, reject) => {
+      requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
+    });
+    if (res.headersSent) return;
+  } else {
+    return res.status(400).json({ error: 'Invalid run ID format' });
   }
 
   // Set mandatory SSE headers
@@ -97,10 +100,6 @@ router.get('/:id/stream', async (req, res) => {
       clearInterval(keepAliveInterval);
       return res.end();
     }
-  } else if (!mongoose.Types.ObjectId.isValid(id)) {
-    // Demo / mock run event stream simulation
-    res.write(`event: log\ndata: ${JSON.stringify({ ts: new Date().toISOString(), level: 'system', message: `Attached to live telemetry stream for run [${id}]` })}\n\n`);
-    res.write(`event: log\ndata: ${JSON.stringify({ ts: new Date().toISOString(), level: 'info', message: 'Agent heartbeat engine monitoring active.' })}\n\n`);
   }
 
   // Subscribe to live run event bus

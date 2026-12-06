@@ -783,4 +783,33 @@ describe('Universal LLM Adapters & Dynamic Custom Tools / External MCP Integrati
       else delete process.env.GEMINI_API_KEY;
     }
   });
+
+  it('toggles enableBuiltinWebTools per agent via PATCH /api/agents/:id', async () => {
+    const { buildToolsForAgent } = require('../../src/services/customToolExecutor');
+    const agent = await Agent.create({
+      companyId: companyAId,
+      name: 'Web Toggle Agent',
+      role: 'researcher',
+    });
+
+    const disableRes = await request(app)
+      .patch(`/api/agents/${agent._id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ enableBuiltinWebTools: false });
+    expect(disableRes.status).toBe(200);
+    expect(disableRes.body.enableBuiltinWebTools).toBe(false);
+
+    const disabledAgent = await Agent.findById(agent._id);
+    const disabledTools = await buildToolsForAgent(disabledAgent);
+    const disabledNames = disabledTools.tools.map((t) => t.function.name);
+    expect(disabledNames).not.toContain('wikipedia_search');
+    expect(disabledNames).not.toContain('fetch_public_url');
+
+    const enableRes = await request(app)
+      .patch(`/api/agents/${agent._id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ enableBuiltinWebTools: true });
+    expect(enableRes.status).toBe(200);
+    expect(enableRes.body.enableBuiltinWebTools).toBe(true);
+  });
 });

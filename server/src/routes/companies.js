@@ -10,7 +10,14 @@ const ActivityLog = require('../models/ActivityLog');
 const Approval = require('../models/Approval');
 const BudgetIncident = require('../models/BudgetIncident');
 const CostEvent = require('../models/CostEvent');
-const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+const User = require('../models/User');
+const {
+  authenticateJWT,
+  requireCompanyMember,
+  requireCompanyAdmin,
+  getCompanyMemberRole,
+} = require('../middleware/auth');
+const { runEventBus } = require('../services/heartbeatEngine');
 const { recordActivity } = require('../middleware/auditLog');
 const { scrubSensitiveData } = require('../services/vault');
 const { generateAuditCSV } = require('../utils/csvExport');
@@ -29,9 +36,16 @@ router.get('/', async (req, res) => {
     const userId = req.user._id;
     const companies = await Company.find({
       $or: [{ ownerUserId: userId }, { 'members.userId': userId }],
-    }).sort({ createdAt: -1 });
+    })
+      .sort({ createdAt: -1 })
+      .lean();
 
-    return res.status(200).json({ companies });
+    return res.status(200).json({
+      companies: companies.map((c) => ({
+        ...c,
+        currentUserRole: getCompanyMemberRole(c, userId),
+      })),
+    });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch companies', details: err.message });
   }
@@ -111,6 +125,7 @@ router.get('/:cid/agents', requireCompanyMember, async (req, res) => {
         reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
         skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
         customToolIds: Array.isArray(agent.customToolIds) ? agent.customToolIds.map((t) => t.toString()) : [],
+        enableBuiltinWebTools: agent.enableBuiltinWebTools !== false,
         title: agent.title || '',
         adapterType: agent.adapter,
         adapterConfig: {
@@ -129,12 +144,260 @@ router.get('/:cid/agents', requireCompanyMember, async (req, res) => {
 });
 
 /**
+ * @route   GET /api/companies/:cid/events/stream
+ * @desc    Workspace-wide Server-Sent Events (SSE) stream for live Kanban & agent telemetry updates
+ * @access  Private (Company Member)
+ */
+router.get('/:cid/events/stream', requireCompanyMember, (req, res) => {
+  const companyIdStr = req.company._id.toString();
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ companyId: companyIdStr })}\n\n`);
+
+  const keepAlive = setInterval(() => {
+    res.write(': keep-alive\n\n');
+  }, 15000);
+
+  const eventHandler = ({ event, data }) => {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  runEventBus.on(`company:${companyIdStr}`, eventHandler);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    runEventBus.removeListener(`company:${companyIdStr}`, eventHandler);
+  });
+});
+
+/**
  * @route   GET /api/companies/:cid
  * @desc    Get details of a specific company workspace
  * @access  Private (Company Member)
  */
 router.get('/:cid', requireCompanyMember, async (req, res) => {
-  return res.status(200).json({ company: req.company });
+  const companyObj = typeof req.company.toObject === 'function' ? req.company.toObject() : req.company;
+  return res.status(200).json({
+    company: {
+      ...companyObj,
+      currentUserRole: req.companyRole || getCompanyMemberRole(req.company, req.user._id),
+    },
+  });
+});
+
+/**
+ * @route   GET /api/companies/:cid/members
+ * @desc    List workspace team members with RBAC roles
+ * @access  Private (Company Member)
+ */
+router.get('/:cid/members', requireCompanyMember, async (req, res) => {
+  try {
+    const company = req.company;
+    const memberIds = new Set();
+    if (company.ownerUserId) memberIds.add(company.ownerUserId.toString());
+    for (const m of company.members || []) {
+      if (m.userId) memberIds.add(m.userId.toString());
+    }
+
+    const users = await User.find({ _id: { $in: Array.from(memberIds) } })
+      .select('name email')
+      .lean();
+    const userMap = new Map(users.map((u) => [u._id.toString(), u]));
+
+    const members = [];
+    const seen = new Set();
+
+    if (company.ownerUserId) {
+      const ownerId = company.ownerUserId.toString();
+      const ownerUser = userMap.get(ownerId);
+      seen.add(ownerId);
+      members.push({
+        userId: ownerId,
+        name: ownerUser?.name || 'Workspace Owner',
+        email: ownerUser?.email || '',
+        role: 'owner',
+        isOwner: true,
+      });
+    }
+
+    for (const m of company.members || []) {
+      const uid = m.userId ? m.userId.toString() : '';
+      if (!uid || seen.has(uid)) continue;
+      seen.add(uid);
+      const u = userMap.get(uid);
+      members.push({
+        userId: uid,
+        name: u?.name || 'Member',
+        email: u?.email || '',
+        role: m.role || 'member',
+        isOwner: false,
+      });
+    }
+
+    return res.status(200).json({
+      members,
+      currentUserRole: req.companyRole,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to load team members', details: err.message });
+  }
+});
+
+/**
+ * @route   POST /api/companies/:cid/members/invite
+ * @desc    Invite an existing registered ForgeAI user to the workspace with a role
+ * @access  Private (Admin / Owner)
+ */
+router.post('/:cid/members/invite', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const requestedRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : 'viewer';
+
+    if (!email) {
+      return res.status(400).json({ error: 'Teammate email address is required' });
+    }
+    if (!['admin', 'member', 'viewer'].includes(requestedRole)) {
+      return res.status(400).json({ error: 'Role must be admin, member, or viewer' });
+    }
+
+    const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const invitedUser =
+      (await User.findOne({ email })) ||
+      (await User.findOne({ email: new RegExp(`^${escaped}$`, 'i') }));
+
+    if (!invitedUser) {
+      return res.status(404).json({
+        error: 'No ForgeAI account exists with this email yet. Ask them to register first.',
+      });
+    }
+
+    const company = req.company;
+    const invitedIdStr = invitedUser._id.toString();
+    const alreadyMember =
+      company.ownerUserId?.toString() === invitedIdStr ||
+      (company.members || []).some((m) => m.userId && m.userId.toString() === invitedIdStr);
+
+    if (alreadyMember) {
+      return res.status(409).json({ error: 'This user is already a member of this workspace' });
+    }
+
+    company.members.push({ userId: invitedUser._id, role: requestedRole });
+    await company.save();
+
+    await recordActivity({
+      companyId: company._id,
+      actorType: 'user',
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'invite_member',
+      entityType: 'Company',
+      entityId: company._id,
+      details: { invitedEmail: invitedUser.email, role: requestedRole },
+      ip: req.ip || '',
+    });
+
+    return res.status(201).json({
+      message: `${invitedUser.name} added as ${requestedRole}`,
+      member: {
+        userId: invitedIdStr,
+        name: invitedUser.name,
+        email: invitedUser.email,
+        role: requestedRole,
+        isOwner: false,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to invite teammate', details: err.message });
+  }
+});
+
+/**
+ * @route   PATCH /api/companies/:cid/members/:memberUserId
+ * @desc    Update a teammate's RBAC role (admin, member, viewer)
+ * @access  Private (Admin / Owner)
+ */
+router.patch('/:cid/members/:memberUserId', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
+  try {
+    const { memberUserId } = req.params;
+    const nextRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : '';
+    if (!['admin', 'member', 'viewer'].includes(nextRole)) {
+      return res.status(400).json({ error: 'Role must be admin, member, or viewer' });
+    }
+
+    const company = req.company;
+    if (company.ownerUserId?.toString() === memberUserId) {
+      return res.status(400).json({ error: 'Cannot change the role of the workspace owner' });
+    }
+
+    const member = (company.members || []).find((m) => m.userId && m.userId.toString() === memberUserId);
+    if (!member) {
+      return res.status(404).json({ error: 'Workspace member not found' });
+    }
+
+    member.role = nextRole;
+    await company.save();
+
+    await recordActivity({
+      companyId: company._id,
+      actorType: 'user',
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'update_member_role',
+      entityType: 'Company',
+      entityId: company._id,
+      details: { memberUserId, role: nextRole },
+      ip: req.ip || '',
+    });
+
+    return res.status(200).json({ message: 'Member role updated', userId: memberUserId, role: nextRole });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to update member role', details: err.message });
+  }
+});
+
+/**
+ * @route   DELETE /api/companies/:cid/members/:memberUserId
+ * @desc    Remove a teammate from the workspace
+ * @access  Private (Admin / Owner)
+ */
+router.delete('/:cid/members/:memberUserId', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
+  try {
+    const { memberUserId } = req.params;
+    const company = req.company;
+    if (company.ownerUserId?.toString() === memberUserId) {
+      return res.status(400).json({ error: 'Cannot remove the workspace owner' });
+    }
+
+    const beforeCount = (company.members || []).length;
+    company.members = (company.members || []).filter((m) => m.userId && m.userId.toString() !== memberUserId);
+    if (company.members.length === beforeCount) {
+      return res.status(404).json({ error: 'Workspace member not found' });
+    }
+
+    await company.save();
+
+    await recordActivity({
+      companyId: company._id,
+      actorType: 'user',
+      actorId: req.user._id,
+      actorName: req.user.name,
+      action: 'remove_member',
+      entityType: 'Company',
+      entityId: company._id,
+      details: { memberUserId },
+      ip: req.ip || '',
+    });
+
+    return res.status(200).json({ message: 'Member removed from workspace' });
+  } catch (err) {
+    return res.status(500).json({ error: 'Failed to remove member', details: err.message });
+  }
 });
 
 /**
@@ -303,7 +566,7 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
  * @desc    Update company workspace settings
  * @access  Private (Company Member)
  */
-router.patch('/:cid', requireCompanyMember, async (req, res) => {
+router.patch('/:cid', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
   try {
     const updates = {};
     const { name, description, budgetMonthlyCents, requireHireApproval } = req.body;

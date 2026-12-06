@@ -6,7 +6,9 @@ import {
   Pause,
   Play,
   Plus,
+  Sparkles,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import type {
@@ -20,6 +22,59 @@ import type {
 import AnimatedDialog from '../components/AnimatedDialog';
 import { useToast } from '../components/ToastProvider';
 
+interface RoutineTemplate {
+  id: string;
+  name: string;
+  description: string;
+  cronExpression: string;
+  scheduleLabel: string;
+  priority: IssuePriority;
+  promptTemplate: string;
+}
+
+const ROUTINE_TEMPLATES: RoutineTemplate[] = [
+  {
+    id: 'wiki-industry-research',
+    name: 'Daily Industry Research via Wikipedia',
+    description: 'Uses zero-key wikipedia_search to research AI & cloud trends and attach a Markdown briefing.',
+    cronExpression: '0 9 * * *',
+    scheduleLabel: 'Daily 9:00 AM',
+    priority: 'medium',
+    promptTemplate:
+      'Use wikipedia_search to research the latest developments in Autonomous AI Agents and Agentic Workflows. Summarize 3 key takeaways, attach a formatted Markdown report via attach_deliverable, and call submit_for_review.',
+  },
+  {
+    id: 'weekly-cost-digest',
+    name: 'Weekly Cost & Audit Digest',
+    description: 'Reviews workspace spend, idle budgets, and governance approvals every Monday morning.',
+    cronExpression: '0 10 * * 1',
+    scheduleLabel: 'Mondays 10:00 AM',
+    priority: 'low',
+    promptTemplate:
+      'Compile a Weekly Cost & Governance Audit Digest: review current sprint priorities, flag potential budget optimizations, attach the executive summary as a Markdown deliverable, and submit_for_review.',
+  },
+  {
+    id: 'competitor-web-brief',
+    name: 'Daily AI Competitor Briefing',
+    description: 'Combines wikipedia_search + fetch_public_url to track AI orchestration tools and updates.',
+    cronExpression: '0 8 * * 1-5',
+    scheduleLabel: 'Weekdays 8:00 AM',
+    priority: 'high',
+    promptTemplate:
+      'Run wikipedia_search on LLM orchestration frameworks and gather verified context. Attach a structured competitive comparison report in Markdown via attach_deliverable and submit_for_review.',
+  },
+  {
+    id: 'qa-deliverable-sweep',
+    name: 'Automated QA & Deliverable Sweep',
+    description: 'Periodic quality audit checking incomplete acceptance criteria and deliverables.',
+    cronExpression: '*/30 * * * *',
+    scheduleLabel: 'Every 30 mins',
+    priority: 'high',
+    promptTemplate:
+      'Audit open engineering tasks for missing acceptance criteria, security checks, or test evidence. Post concrete actionable feedback or attach QA verification report and submit_for_review.',
+  },
+];
+
 export default function RoutinesPage({ companyId }: { companyId: string }) {
   const toast = useToast();
   const [routines, setRoutines] = useState<Routine[]>([]);
@@ -30,6 +85,7 @@ export default function RoutinesPage({ companyId }: { companyId: string }) {
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [launchingTemplateId, setLaunchingTemplateId] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     name: '',
@@ -166,6 +222,49 @@ export default function RoutinesPage({ companyId }: { companyId: string }) {
     }
   };
 
+  const handleCustomizeTemplate = (tpl: RoutineTemplate) => {
+    const defaultAgent = agents.find((a) => a.status !== 'terminated') || agents[0];
+    setForm({
+      name: tpl.name,
+      description: tpl.description,
+      agentId: defaultAgent?._id || '',
+      cronExpression: tpl.cronExpression,
+      promptTemplate: tpl.promptTemplate,
+      priority: tpl.priority,
+      projectId: '',
+      goalId: '',
+    });
+    setCreateOpen(true);
+  };
+
+  const handleOneClickTemplate = async (tpl: RoutineTemplate) => {
+    const defaultAgent = agents.find((a) => a.status !== 'terminated') || agents[0];
+    if (!defaultAgent) {
+      toast.warning('Hire an agent first', 'Opening template form so you can assign an agent once hired.');
+      handleCustomizeTemplate(tpl);
+      return;
+    }
+
+    setLaunchingTemplateId(tpl.id);
+    try {
+      await apiPost(`/api/companies/${companyId}/routines`, {
+        name: tpl.name,
+        description: tpl.description,
+        agentId: defaultAgent._id,
+        cronExpression: tpl.cronExpression,
+        promptTemplate: tpl.promptTemplate,
+        priority: tpl.priority,
+        enabled: true,
+      });
+      toast.success('1-Click Routine Activated', `${tpl.name} scheduled for ${defaultAgent.name}.`);
+      await loadRoutines();
+    } catch (err) {
+      toast.error('Failed to launch template', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLaunchingTemplateId(null);
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
       <div className="mb-6 flex items-center justify-between">
@@ -191,6 +290,56 @@ export default function RoutinesPage({ companyId }: { companyId: string }) {
         <div className="h-44 animate-pulse rounded-xl bg-zinc-900" />
       ) : (
         <div className="space-y-6">
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-violet-400" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                  1-Click Workflow Templates
+                </h2>
+              </div>
+              <span className="text-[11px] text-zinc-500">
+                Ready-to-run AI cron automations
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {ROUTINE_TEMPLATES.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex flex-col justify-between rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-100">{tpl.name}</span>
+                      <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-cyan-300">
+                        {tpl.scheduleLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-zinc-400">{tpl.description}</p>
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={launchingTemplateId === tpl.id}
+                      onClick={() => void handleOneClickTemplate(tpl)}
+                      className="inline-flex items-center gap-1 rounded-md bg-violet-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                    >
+                      <Zap className="h-3 w-3" />
+                      {launchingTemplateId === tpl.id ? 'Launching...' : '1-Click Launch'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCustomizeTemplate(tpl)}
+                      className="rounded-md border border-zinc-700 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    >
+                      Customize
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
           <section>
             <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-400">
               Scheduled Work Routines ({routines.length})

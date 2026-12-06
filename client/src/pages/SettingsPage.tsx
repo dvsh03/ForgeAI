@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download, KeyRound, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Download, KeyRound, Plus, Shield, Sparkles, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost } from '../lib/api';
-import type { Company } from '../types/models';
+import type { Company, CompanyMember, CompanyRole } from '../types/models';
 import AnimatedDialog from '../components/AnimatedDialog';
 import { useToast } from '../components/ToastProvider';
 
@@ -39,11 +39,25 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
   const [vaultStatus, setVaultStatus] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
   const [statusMessage, setStatusMessage] = useState('');
+  const [members, setMembers] = useState<CompanyMember[]>([]);
+  const [currentUserRole, setCurrentUserRole] = useState<CompanyRole>('owner');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer'>('viewer');
+  const [inviting, setInviting] = useState(false);
+  const [teamError, setTeamError] = useState('');
+  const [teamStatus, setTeamStatus] = useState('');
 
   useEffect(() => {
     setWorkspaceError('');
+    setTeamError('');
+    setTeamStatus('');
     apiGet<{ company: Company }>(`/api/companies/${companyId}`)
-      .then((response) => setCompany(response.company))
+      .then((response) => {
+        setCompany(response.company);
+        if (response.company.currentUserRole) {
+          setCurrentUserRole(response.company.currentUserRole);
+        }
+      })
       .catch((error) => {
         setCompany(null);
         setWorkspaceError(error instanceof Error ? error.message : 'Unable to load workspace settings.');
@@ -51,7 +65,61 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     apiGet<{ secrets: SecretRow[] }>(`/api/companies/${companyId}/secrets`)
       .then((response) => setSecrets(response.secrets || []))
       .catch(() => setSecrets([]));
+    apiGet<{ members: CompanyMember[]; currentUserRole?: CompanyRole }>(`/api/companies/${companyId}/members`)
+      .then((response) => {
+        setMembers(response.members || []);
+        if (response.currentUserRole) setCurrentUserRole(response.currentUserRole);
+      })
+      .catch(() => setMembers([]));
   }, [companyId]);
+
+  const canManageAdmin = currentUserRole === 'owner' || currentUserRole === 'admin';
+
+  const inviteTeammate = async () => {
+    if (!inviteEmail.trim()) return;
+    setInviting(true);
+    setTeamError('');
+    setTeamStatus('');
+    try {
+      const res = await apiPost<{ member: CompanyMember; message?: string }>(
+        `/api/companies/${companyId}/members/invite`,
+        { email: inviteEmail.trim(), role: inviteRole },
+      );
+      setMembers((prev) => [...prev, res.member]);
+      setInviteEmail('');
+      setTeamStatus(res.message || `Added ${res.member.email} as ${res.member.role}.`);
+    } catch (err) {
+      setTeamError(err instanceof Error ? err.message : 'Failed to invite teammate.');
+    } finally {
+      setInviting(false);
+    }
+  };
+
+  const changeMemberRole = async (memberUserId: string, role: 'admin' | 'member' | 'viewer') => {
+    setTeamError('');
+    setTeamStatus('');
+    try {
+      await apiPatch(`/api/companies/${companyId}/members/${memberUserId}`, { role });
+      setMembers((prev) =>
+        prev.map((m) => (m.userId === memberUserId ? { ...m, role } : m)),
+      );
+      setTeamStatus('Member role updated.');
+    } catch (err) {
+      setTeamError(err instanceof Error ? err.message : 'Unable to update role.');
+    }
+  };
+
+  const removeMember = async (memberUserId: string) => {
+    setTeamError('');
+    setTeamStatus('');
+    try {
+      await apiDelete(`/api/companies/${companyId}/members/${memberUserId}`);
+      setMembers((prev) => prev.filter((m) => m.userId !== memberUserId));
+      setTeamStatus('Member removed from workspace.');
+    } catch (err) {
+      setTeamError(err instanceof Error ? err.message : 'Unable to remove member.');
+    }
+  };
 
   const saveCompany = async () => {
     if (!company) return;
@@ -216,6 +284,113 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
           </div>
           <button type="button" onClick={() => { setSecretError(''); setSecretOpen(true); }} className="mt-3 flex items-center gap-2 rounded-md border border-violet-500/40 px-3 py-2 text-xs text-violet-300 transition-colors hover:bg-violet-500/10"><Plus className="h-3.5 w-3.5" />Add Secret</button>
           {vaultStatus && <p role="status" className="mt-3 text-xs text-emerald-400">{vaultStatus}</p>}
+        </section>
+
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-cyan-400" />
+              <h2 className="text-sm font-semibold text-zinc-200">Team Access &amp; RBAC</h2>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
+              <Shield className="h-3 w-3 text-violet-400" />
+              Your role: <span className="capitalize text-violet-300">{currentUserRole}</span>
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-zinc-500">
+            Invite registered teammates with Owner/Admin full control, Member edit access, or Viewer read-only access.
+          </p>
+
+          {canManageAdmin && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void inviteTeammate();
+              }}
+              className="mt-4 flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="teammate@company.com"
+                className="min-w-[220px] flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
+              />
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as 'admin' | 'member' | 'viewer')}
+                className="rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 focus:border-violet-500 focus:outline-none"
+              >
+                <option value="viewer">Viewer (Read-Only)</option>
+                <option value="member">Member (Editor)</option>
+                <option value="admin">Admin (Full Control)</option>
+              </select>
+              <button
+                type="submit"
+                disabled={inviting || !inviteEmail.trim()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                {inviting ? 'Inviting...' : 'Invite Teammate'}
+              </button>
+            </form>
+          )}
+
+          {teamError && <p role="alert" className="mt-3 text-xs text-red-400">{teamError}</p>}
+          {teamStatus && <p role="status" className="mt-3 text-xs text-emerald-400">{teamStatus}</p>}
+
+          <div className="mt-4 space-y-2">
+            {members.map((member) => (
+              <div
+                key={member.userId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950 px-3.5 py-2.5"
+              >
+                <div>
+                  <p className="text-xs font-medium text-zinc-200">{member.name}</p>
+                  <p className="text-[11px] text-zinc-500">{member.email}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {member.isOwner || !canManageAdmin ? (
+                    <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-medium capitalize text-violet-300">
+                      {member.role}
+                    </span>
+                  ) : (
+                    <>
+                      <select
+                        aria-label={`Role for ${member.email}`}
+                        value={member.role}
+                        onChange={(e) =>
+                          void changeMemberRole(
+                            member.userId,
+                            e.target.value as 'admin' | 'member' | 'viewer',
+                          )
+                        }
+                        className="rounded border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200"
+                      >
+                        <option value="viewer">Viewer</option>
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void removeMember(member.userId)}
+                        title="Remove teammate"
+                        className="rounded p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+            {members.length === 0 && (
+              <p className="rounded-lg border border-dashed border-zinc-800 px-3 py-4 text-center text-xs text-zinc-500">
+                No team members listed yet.
+              </p>
+            )}
+          </div>
         </section>
 
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">

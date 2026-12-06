@@ -62,6 +62,7 @@ import type {
 import IssueDrawer from '../components/IssueDrawer';
 import RunConsole from '../components/RunConsole';
 import { useToast } from '../components/ToastProvider';
+import { useWorkspaceStream } from '../hooks/useWorkspaceStream';
 
 // ── Column definitions ─────────────────────────────────────
 
@@ -182,6 +183,9 @@ export default function IssuesBoard({
     y: number;
   } | null>(null);
   const contextRef = useRef<HTMLDivElement>(null);
+
+  // ── Live Workspace SSE Stream ─────────────────────────────
+  const { connected: liveStreamConnected } = useWorkspaceStream(companyId);
 
   // ── Fetch issues ──────────────────────────────────────────
   const issuesQuery = useQuery({
@@ -526,6 +530,21 @@ export default function IssuesBoard({
               {issuesQuery.data.length}
             </span>
           )}
+          <span
+            title={liveStreamConnected ? 'Connected to real-time SSE workspace stream' : 'Reconnecting live stream...'}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              liveStreamConnected
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-500'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                liveStreamConnected ? 'animate-pulse bg-emerald-400' : 'bg-zinc-600'
+              }`}
+            />
+            {liveStreamConnected ? 'Live SSE' : 'Connecting'}
+          </span>
         </div>
 
         <div className="flex items-center gap-2">

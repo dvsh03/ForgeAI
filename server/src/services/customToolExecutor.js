@@ -26,11 +26,18 @@ function toOpenAIToolSchema(tool) {
  * Builds the merged tool definitions (built-in 5 ForgeAI tools + agent's enabled CustomTools)
  * and returns a lookup map by tool function name.
  */
+const WEB_BUILTIN_TOOL_NAMES = new Set(['wikipedia_search', 'fetch_public_url']);
+
 async function buildToolsForAgent(agent) {
+  const baseTools =
+    agent.enableBuiltinWebTools === false
+      ? AGENT_TOOLS.filter((t) => !WEB_BUILTIN_TOOL_NAMES.has(t.function.name))
+      : AGENT_TOOLS;
+
   const customToolIds = Array.isArray(agent.customToolIds) ? agent.customToolIds : [];
   if (customToolIds.length === 0) {
     return {
-      tools: AGENT_TOOLS,
+      tools: baseTools,
       customTools: [],
       customToolMap: new Map(),
     };
@@ -53,7 +60,7 @@ async function buildToolsForAgent(agent) {
   }
 
   return {
-    tools: [...AGENT_TOOLS, ...customSchemas],
+    tools: [...baseTools, ...customSchemas],
     customTools,
     customToolMap,
   };

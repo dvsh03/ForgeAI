@@ -13,7 +13,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   X,
   Terminal,
@@ -114,9 +114,11 @@ function formatMicrocents(mc: number): string {
 
 export default function RunConsole({
   runId,
+  companyId,
   issueId,
   onClose,
 }: RunConsoleProps) {
+  const queryClient = useQueryClient();
   const [logs, setLogs] = useState<RunLogEntry[]>([]);
   const [streamStatus, setStreamStatus] = useState<
     'connecting' | 'streaming' | 'completed' | 'failed' | 'idle'
@@ -138,7 +140,7 @@ export default function RunConsole({
     setOutputTokens(0);
     setCostMicrocents(0);
     setElapsedSeconds(0);
-  }, [runId]);
+  }, [runId, companyId, issueId, queryClient]);
 
   // ── Initial Snapshot Fetch ───────────────────────────────
   const runQuery = useQuery({
@@ -286,6 +288,15 @@ export default function RunConsole({
                     ? 'completed'
                     : 'failed',
                 );
+                void queryClient.invalidateQueries({ queryKey: ['run', runId] });
+                void queryClient.invalidateQueries({ queryKey: ['issues'] });
+                void queryClient.invalidateQueries({ queryKey: ['agents'] });
+                if (companyId) {
+                  void queryClient.invalidateQueries({ queryKey: ['runs', companyId] });
+                }
+                if (issueId) {
+                  void queryClient.invalidateQueries({ queryKey: ['issue', issueId] });
+                }
               }
             } catch (err) {
               console.warn('Malformed SSE event data:', dataStr, err);
@@ -313,7 +324,7 @@ export default function RunConsole({
       aborted = true;
       controller.abort();
     };
-  }, [runId]);
+  }, [runId, companyId, issueId, queryClient]);
 
   // ── Auto-scroll to bottom ────────────────────────────────
   useEffect(() => {

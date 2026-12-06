@@ -26,6 +26,7 @@ const serializeAgent = (agent) => ({
   reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
   skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
   customToolIds: Array.isArray(agent.customToolIds) ? agent.customToolIds.map((t) => t.toString()) : [],
+  enableBuiltinWebTools: agent.enableBuiltinWebTools !== false,
   adapterType: agent.adapter,
   adapterConfig: {
     model: agent.model,
@@ -82,6 +83,7 @@ router.patch('/:agentId', async (req, res) => {
       reportsTo,
       skillIds,
       customToolIds,
+      enableBuiltinWebTools,
     } = req.body;
 
     if (instructionsMarkdown !== undefined) {
@@ -149,6 +151,12 @@ router.patch('/:agentId', async (req, res) => {
         return res.status(400).json({ error: 'autoHeartbeatEnabled must be a boolean' });
       }
       updates.autoHeartbeatEnabled = autoHeartbeatEnabled;
+    }
+    if (enableBuiltinWebTools !== undefined) {
+      if (typeof enableBuiltinWebTools !== 'boolean') {
+        return res.status(400).json({ error: 'enableBuiltinWebTools must be a boolean' });
+      }
+      updates.enableBuiltinWebTools = enableBuiltinWebTools;
     }
     if (reportsTo !== undefined) {
       if (reportsTo === null || reportsTo === '') {

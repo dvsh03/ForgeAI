@@ -25,6 +25,14 @@ const { allocateIssueKey } = require('../utils/issueKey');
 const runEventBus = new EventEmitter();
 runEventBus.setMaxListeners(100);
 
+function emitCompanyEvent(companyId, event, data = {}) {
+  if (!companyId) return;
+  runEventBus.emit(`company:${companyId.toString()}`, {
+    event,
+    data: { ...data, ts: new Date().toISOString() },
+  });
+}
+
 const MAX_TOOL_STEPS = 5;
 
 /**
@@ -81,6 +89,10 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
         onLog('SYSTEM', `Enqueued assignment wakeup for subordinate agent: ${subAgent.name}`);
       }
 
+      emitCompanyEvent(agent.companyId, 'issue_updated', {
+        issueId: childIssue._id.toString(),
+        action: 'create_subtask',
+      });
       return { success: true, issueId: childIssue._id, identifier: issueKey, issueKey };
     }
 
@@ -129,6 +141,10 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
         }
       }
 
+      emitCompanyEvent(agent.companyId, 'issue_updated', {
+        issueId: currentIssue._id.toString(),
+        action: 'post_comment',
+      });
       return { success: true, commentId: comment._id };
     }
 
@@ -149,6 +165,10 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
       await currentIssue.save();
 
       onLog('SUCCESS', `Attached deliverable: "${deliverable.title}" (${deliverable.contentOrUrl})`);
+      emitCompanyEvent(agent.companyId, 'issue_updated', {
+        issueId: currentIssue._id.toString(),
+        action: 'attach_deliverable',
+      });
       return { success: true, deliverable };
     }
 
@@ -162,6 +182,11 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
       await currentIssue.save();
 
       onLog('SUCCESS', `Ticket ${currentIssue.issueKey || currentIssue.identifier || currentIssue._id} submitted for QA Review. Checkout lock released.`);
+      emitCompanyEvent(agent.companyId, 'issue_updated', {
+        issueId: currentIssue._id.toString(),
+        status: 'in_review',
+        action: 'submit_for_review',
+      });
       return { success: true, status: 'in_review', summary: args.summary };
     }
 
@@ -185,6 +210,9 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
     }
 
     case 'wikipedia_search': {
+      if (agent.enableBuiltinWebTools === false) {
+        return { success: false, error: 'Built-in web tools are disabled for this agent.' };
+      }
       const wikiResult = await executeWikipediaSearch({
         query: args.query,
         limit: args.limit,
@@ -198,6 +226,9 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
     }
 
     case 'fetch_public_url': {
+      if (agent.enableBuiltinWebTools === false) {
+        return { success: false, error: 'Built-in web tools are disabled for this agent.' };
+      }
       try {
         const pageResult = await executeFetchPublicUrl({ url: args.url });
         if (pageResult.success) {
@@ -348,6 +379,12 @@ async function executeHeartbeat({
     { _id: agent._id, status: { $nin: ['paused', 'terminated', 'budget_stopped'] } },
     { $set: { status: 'running', lastHeartbeatAt: new Date(), lastActiveAt: new Date() } }
   );
+
+  emitCompanyEvent(companyId, 'run_started', {
+    runId: run._id.toString(),
+    agentId: agent._id.toString(),
+    agentName: agent.name,
+  });
 
   // Mark WakeupQueue entry as processing if provided
   if (wakeupId) {
@@ -693,6 +730,13 @@ Operating Rules:
       event: 'done',
       data: { status: run.status }
     });
+    emitCompanyEvent(companyId, 'run_completed', {
+      runId: run._id.toString(),
+      agentId: agent._id.toString(),
+      issueId: run.targetIssueId ? run.targetIssueId.toString() : null,
+      status: run.status,
+      costMicrocents: run.costMicrocents || 0,
+    });
   }
 
   return run;
@@ -700,5 +744,6 @@ Operating Rules:
 
 module.exports = {
   runEventBus,
+  emitCompanyEvent,
   executeHeartbeat
 };

@@ -71,7 +71,7 @@ async function callGemini({
     ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite')
     : model;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent?key=${apiKey}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent`;
 
   const { contents, systemInstruction } = convertToGeminiContents(messages);
 
@@ -103,7 +103,8 @@ async function callGemini({
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json'
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
       },
       body: JSON.stringify(requestBody)
     });

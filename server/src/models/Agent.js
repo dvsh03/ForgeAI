@@ -69,6 +69,10 @@ const agentSchema = new mongoose.Schema(
         ref: 'CustomTool',
       },
     ],
+    enableBuiltinWebTools: {
+      type: Boolean,
+      default: true,
+    },
     heartbeatCron: {
       type: String,
       default: '',

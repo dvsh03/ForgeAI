@@ -23,6 +23,9 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
   const [autoHeartbeatEnabled, setAutoHeartbeatEnabled] = useState(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(agent.skillIds || []);
   const [selectedToolIds, setSelectedToolIds] = useState<string[]>(agent.customToolIds || []);
+  const [enableBuiltinWebTools, setEnableBuiltinWebTools] = useState<boolean>(
+    agent.enableBuiltinWebTools !== false,
+  );
   const [companySkills, setCompanySkills] = useState<Skill[]>([]);
   const [companyTools, setCompanyTools] = useState<CustomTool[]>([]);
   const [apiKeys, setApiKeys] = useState<AgentApiKeyItem[]>([]);
@@ -44,6 +47,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
     setAutoHeartbeatEnabled(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
     setSelectedSkillIds(agent.skillIds || []);
     setSelectedToolIds(agent.customToolIds || []);
+    setEnableBuiltinWebTools(agent.enableBuiltinWebTools !== false);
     setRevealedToken('');
     setErrorMessage('');
   }, [agent]);
@@ -83,6 +87,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
       setHeartbeatCron(updated.adapterConfig.heartbeatCron || '0 * * * *');
       setAutoHeartbeatEnabled(Boolean(updated.adapterConfig.autoHeartbeatEnabled));
       setSelectedToolIds(updated.customToolIds || []);
+      setEnableBuiltinWebTools(updated.enableBuiltinWebTools !== false);
       onUpdated(updated);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to roll back agent configuration.');
@@ -105,6 +110,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
         autoHeartbeatEnabled,
         skillIds: selectedSkillIds,
         customToolIds: selectedToolIds,
+        enableBuiltinWebTools,
       });
       onUpdated(updated);
     } catch (error) {
@@ -254,6 +260,46 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
         )}
         {tab === 'skills' && (
           <div className="space-y-6">
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Globe className="h-4 w-4 text-emerald-400" />
+                    <span className="text-xs font-semibold text-zinc-100">
+                      Built-in Free Tools: Wikipedia Search + Public URL Reader
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        enableBuiltinWebTools
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {enableBuiltinWebTools ? 'Active (Zero-Key)' : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-zinc-400">
+                    Gives this agent live zero-API-key research tools during runs (SSRF-guarded, click Save changes below).
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                    <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-cyan-300">
+                      wikipedia_search
+                    </span>
+                    <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-cyan-300">
+                      fetch_public_url
+                    </span>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  aria-label="Enable Built-in Free Web Tools"
+                  checked={enableBuiltinWebTools}
+                  onChange={(e) => setEnableBuiltinWebTools(e.target.checked)}
+                  className="mt-1 h-4 w-4 shrink-0 accent-emerald-500"
+                />
+              </div>
+            </div>
+
             <div>
               <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
                 <BookOpen className="h-4 w-4 text-violet-400" />

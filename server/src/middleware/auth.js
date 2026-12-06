@@ -50,10 +50,22 @@ const authenticateJWT = async (req, res, next) => {
   }
 };
 
+const getCompanyMemberRole = (company, userId) => {
+  if (!company || !userId) return null;
+  const userIdStr = userId.toString();
+  if (company.ownerUserId && company.ownerUserId.toString() === userIdStr) {
+    return 'owner';
+  }
+  const member = Array.isArray(company.members)
+    ? company.members.find((m) => m.userId && m.userId.toString() === userIdStr)
+    : null;
+  return member ? member.role || 'member' : null;
+};
+
 /**
  * Strict Multi-Tenant Isolation Middleware.
- * Ensures the authenticated user is an owner or member of the target company workspace.
- * Blocks cross-tenant data leakage with 403 / 404 status codes.
+ * Ensures the authenticated user is an owner or member of the target company workspace,
+ * attaches req.companyRole, and blocks mutating operations from read-only 'viewer' accounts.
  */
 const requireCompanyMember = async (req, res, next) => {
   try {
@@ -99,19 +111,23 @@ const requireCompanyMember = async (req, res, next) => {
       return res.status(401).json({ error: 'Authentication required' });
     }
 
-    const userIdStr = req.user._id.toString();
-    const isOwner = company.ownerUserId && company.ownerUserId.toString() === userIdStr;
-    const isMember =
-      Array.isArray(company.members) &&
-      company.members.some((m) => m.userId && m.userId.toString() === userIdStr);
-
-    if (!isOwner && !isMember) {
+    const role = getCompanyMemberRole(company, req.user._id);
+    if (!role) {
       return res.status(403).json({
         error: 'Access denied: You do not have permission to access this company workspace',
       });
     }
 
     req.company = company;
+    req.companyRole = role;
+
+    // Enforce read-only permissions for 'viewer' role across all mutating endpoints
+    if (role === 'viewer' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      return res.status(403).json({
+        error: 'Viewers have read-only access to this workspace',
+      });
+    }
+
     next();
   } catch (err) {
     return res.status(500).json({
@@ -121,8 +137,27 @@ const requireCompanyMember = async (req, res, next) => {
   }
 };
 
+const requireCompanyWrite = (req, res, next) => {
+  if (req.companyRole === 'viewer') {
+    return res.status(403).json({ error: 'Viewers have read-only access to this workspace' });
+  }
+  return next();
+};
+
+const requireCompanyAdmin = (req, res, next) => {
+  if (!['owner', 'admin'].includes(req.companyRole)) {
+    return res.status(403).json({
+      error: 'Admin or Owner role is required for this action',
+    });
+  }
+  return next();
+};
+
 module.exports = {
   authenticateJWT,
   requireCompanyMember,
+  requireCompanyWrite,
+  requireCompanyAdmin,
+  getCompanyMemberRole,
 };
 

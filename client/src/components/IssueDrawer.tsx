@@ -56,9 +56,12 @@ import {
   FileVideo,
   FileSpreadsheet,
   FolderGit2,
+  Download,
+  Code2,
 } from 'lucide-react';
 import { apiGet, apiPost, apiPatch, apiDelete, ApiError } from '../lib/api';
 import { useToast } from './ToastProvider';
+import MarkdownReportView, { downloadDeliverableReport } from './MarkdownReportView';
 import type {
   Issue,
   IssueStatus,
@@ -260,6 +263,7 @@ export default function IssueDrawer({
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [previewHtmlIdx, setPreviewHtmlIdx] = useState<number | null>(null);
+  const [rawMarkdownIdx, setRawMarkdownIdx] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1607,10 +1611,11 @@ export default function IssueDrawer({
                             ? info.url
                             : '';
                         const showPreview = previewHtmlIdx === idx && Boolean(extractedHtml);
+                        const showRawMarkdown = rawMarkdownIdx === idx;
                         return (
                           <div className="space-y-2">
-                            {extractedHtml && (
-                              <div className="flex justify-end">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              {extractedHtml ? (
                                 <button
                                   type="button"
                                   onClick={() => setPreviewHtmlIdx(showPreview ? null : idx)}
@@ -1619,8 +1624,31 @@ export default function IssueDrawer({
                                   <Eye className="h-3 w-3" />
                                   {showPreview ? 'Show Raw Code' : 'Preview Website'}
                                 </button>
-                              </div>
-                            )}
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setRawMarkdownIdx(showRawMarkdown ? null : idx)}
+                                  className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  {showRawMarkdown ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
+                                  {showRawMarkdown ? 'Rich Preview' : 'Raw Markdown'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadDeliverableReport(
+                                    info.title,
+                                    extractedHtml || info.url,
+                                    Boolean(extractedHtml),
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-emerald-600/40 bg-emerald-600/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-600/25"
+                              >
+                                <Download className="h-3 w-3" />
+                                Download {extractedHtml ? '.html' : '.md'}
+                              </button>
+                            </div>
                             {showPreview ? (
                               <iframe
                                 title={`${info.title} preview`}
@@ -1628,10 +1656,12 @@ export default function IssueDrawer({
                                 srcDoc={extractedHtml}
                                 className="h-80 w-full rounded border border-zinc-700 bg-white"
                               />
-                            ) : (
+                            ) : showRawMarkdown || extractedHtml ? (
                               <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-300">
                                 {info.url}
                               </pre>
+                            ) : (
+                              <MarkdownReportView content={info.url} />
                             )}
                           </div>
                         );

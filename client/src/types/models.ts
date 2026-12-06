@@ -103,6 +103,16 @@ export interface User {
   updatedAt?: string;
 }
 
+export type CompanyRole = 'owner' | 'admin' | 'member' | 'viewer';
+
+export interface CompanyMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: CompanyRole;
+  isOwner?: boolean;
+}
+
 export interface Company {
   _id: string;
   name: string;
@@ -113,6 +123,7 @@ export interface Company {
   spentMonthlyMicrocents: number;
   requireHireApproval: boolean;
   ownerUserId: string;
+  currentUserRole?: CompanyRole;
   createdAt: string;
   updatedAt: string;
 }
@@ -126,6 +137,7 @@ export interface Agent {
   reportsTo?: string | null;    // parent agent _id
   skillIds?: string[];
   customToolIds?: string[];
+  enableBuiltinWebTools?: boolean;
   instructionsMarkdown: string;
   adapterType: AgentAdapterType;
   adapterConfig: {

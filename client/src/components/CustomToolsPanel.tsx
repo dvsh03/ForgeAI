@@ -74,6 +74,12 @@ interface DiscoveredMcpTool {
   parametersSchema: Record<string, unknown>;
 }
 
+interface VaultSecretOption {
+  _id: string;
+  key: string;
+  maskedPreview: string;
+}
+
 export default function CustomToolsPanel({ companyId }: { companyId: string }) {
   const toast = useToast();
   const [tools, setTools] = useState<CustomTool[]>([]);
@@ -112,11 +118,18 @@ export default function CustomToolsPanel({ companyId }: { companyId: string }) {
 
   const [testingId, setTestingId] = useState('');
   const [testOutput, setTestOutput] = useState<{ toolName: string; result: unknown } | null>(null);
+  const [vaultSecrets, setVaultSecrets] = useState<VaultSecretOption[]>([]);
+  const [useCustomSecretKey, setUseCustomSecretKey] = useState(false);
+  const [useCustomDiscoverSecretKey, setUseCustomDiscoverSecretKey] = useState(false);
 
   const loadTools = useCallback(async () => {
     try {
-      const res = await apiGet<{ tools: CustomTool[] }>(`/api/companies/${companyId}/tools`);
-      setTools(res.tools || []);
+      const [toolsRes, secretsRes] = await Promise.all([
+        apiGet<{ tools: CustomTool[] }>(`/api/companies/${companyId}/tools`),
+        apiGet<{ secrets: VaultSecretOption[] }>(`/api/companies/${companyId}/secrets`).catch(() => ({ secrets: [] })),
+      ]);
+      setTools(toolsRes.tools || []);
+      setVaultSecrets(secretsRes.secrets || []);
     } catch (err) {
       toast.error('Failed to load external tools', err instanceof Error ? err.message : undefined);
     } finally {
@@ -450,13 +463,43 @@ export default function CustomToolsPanel({ companyId }: { companyId: string }) {
 
             <div className="grid grid-cols-3 gap-3">
               <label className="text-xs text-zinc-400">
-                Vault Secret Key (optional)
-                <input
-                  value={form.secretKeyName}
-                  onChange={(e) => setForm({ ...form, secretKeyName: e.target.value.toUpperCase() })}
-                  placeholder="GITHUB_TOKEN"
+                Vault Secret Key (Auto-Pick)
+                <select
+                  value={
+                    useCustomSecretKey
+                      ? '__CUSTOM__'
+                      : vaultSecrets.some((s) => s.key === form.secretKeyName) || !form.secretKeyName
+                        ? form.secretKeyName
+                        : '__CUSTOM__'
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__CUSTOM__') {
+                      setUseCustomSecretKey(true);
+                    } else {
+                      setUseCustomSecretKey(false);
+                      setForm({ ...form, secretKeyName: val });
+                    }
+                  }}
                   className="dialog-input font-mono"
-                />
+                >
+                  <option value="">None (Public / Zero-Key)</option>
+                  {vaultSecrets.map((s) => (
+                    <option key={s._id} value={s.key}>
+                      {s.key} ({s.maskedPreview})
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">Custom key name...</option>
+                </select>
+                {(useCustomSecretKey ||
+                  (form.secretKeyName && !vaultSecrets.some((s) => s.key === form.secretKeyName))) && (
+                  <input
+                    value={form.secretKeyName}
+                    onChange={(e) => setForm({ ...form, secretKeyName: e.target.value.toUpperCase() })}
+                    placeholder="GITHUB_TOKEN"
+                    className="dialog-input mt-1.5 font-mono"
+                  />
+                )}
               </label>
               <label className="text-xs text-zinc-400">
                 Auth Header
@@ -528,13 +571,43 @@ export default function CustomToolsPanel({ companyId }: { companyId: string }) {
                 />
               </label>
               <label className="block text-xs text-zinc-400">
-                Vault Secret Key (optional)
-                <input
-                  value={discoverSecretKey}
-                  onChange={(e) => setDiscoverSecretKey(e.target.value.toUpperCase())}
-                  placeholder="MCP_API_KEY"
+                Vault Secret Key (Auto-Pick)
+                <select
+                  value={
+                    useCustomDiscoverSecretKey
+                      ? '__CUSTOM__'
+                      : vaultSecrets.some((s) => s.key === discoverSecretKey) || !discoverSecretKey
+                        ? discoverSecretKey
+                        : '__CUSTOM__'
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__CUSTOM__') {
+                      setUseCustomDiscoverSecretKey(true);
+                    } else {
+                      setUseCustomDiscoverSecretKey(false);
+                      setDiscoverSecretKey(val);
+                    }
+                  }}
                   className="dialog-input font-mono"
-                />
+                >
+                  <option value="">None (Public MCP Server)</option>
+                  {vaultSecrets.map((s) => (
+                    <option key={s._id} value={s.key}>
+                      {s.key} ({s.maskedPreview})
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">Custom key name...</option>
+                </select>
+                {(useCustomDiscoverSecretKey ||
+                  (discoverSecretKey && !vaultSecrets.some((s) => s.key === discoverSecretKey))) && (
+                  <input
+                    value={discoverSecretKey}
+                    onChange={(e) => setDiscoverSecretKey(e.target.value.toUpperCase())}
+                    placeholder="MCP_API_KEY"
+                    className="dialog-input mt-1.5 font-mono"
+                  />
+                )}
               </label>
               <button
                 type="submit"
