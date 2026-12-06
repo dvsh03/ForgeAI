@@ -1,24 +1,111 @@
 const { callGroq, GroqRateLimitError } = require('./groqAdapter');
 const { callGemini } = require('./geminiAdapter');
+const { callOpenAICompatible, isLocalEndpoint } = require('./openaiCompatibleAdapter');
+const { callAnthropic } = require('./anthropicAdapter');
 const { callWebhook } = require('./webhookAdapter');
+const { AGENT_TOOLS } = require('./toolsSchema');
 const { getDecryptedSecret } = require('../services/vault');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+
+const ALLOWED_ENV_LLM_KEYS = new Set([
+  'OPENROUTER_API_KEY',
+  'OPENAI_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'MISTRAL_API_KEY',
+  'TOGETHER_API_KEY',
+  'GROQ_API_KEY',
+  'GEMINI_API_KEY',
+  'XAI_API_KEY',
+  'GITHUB_TOKEN',
+  'ANTHROPIC_API_KEY',
+]);
+
+const KNOWN_LLM_HOSTS = new Set([
+  'api.openai.com',
+  'openrouter.ai',
+  'api.deepseek.com',
+  'api.mistral.ai',
+  'api.together.xyz',
+  'api.groq.com',
+  'api.x.ai',
+  'models.inference.ai.azure.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+]);
+
+function isKnownLlmHost(baseUrl = '') {
+  if (!baseUrl) return true;
+  try {
+    const { hostname } = new URL(baseUrl);
+    return KNOWN_LLM_HOSTS.has(hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /**
- * Calculates microcents cost based on tokens and provider rates
- * 1 USD cent = 10,000 microcents
- * Llama 3.3 70B: ~$0.59 / 1M prompt, $0.79 / 1M completion (~60-80 microcents/1k)
- * Gemini 2.5 Flash: ~$0.075 / 1M prompt, $0.30 / 1M completion (~10-30 microcents/1k)
+ * Resolves an API key for an adapter: prefers the company's encrypted Vault,
+ * and ONLY allows server env fallback for explicitly allowlisted LLM keys on known official hosts.
+ * Never permits reading arbitrary server env vars (JWT_SECRET, ENCRYPTION_KEY, MONGO_URI, etc.).
  */
-function calculateCostMicrocents(provider, model, inputTokens, outputTokens) {
-  let inputRatePerM = 5900; // in cents per 1M tokens ($0.59)
-  let outputRatePerM = 7900; // in cents per 1M tokens ($0.79)
+async function resolveAdapterSecret({ companyId, keyName, baseUrl = '' }) {
+  const normalizedKey = String(keyName || '').trim().toUpperCase();
+  if (!normalizedKey) return '';
 
-  if (provider === 'gemini_llm' || model.includes('gemini')) {
-    inputRatePerM = 750; // $0.075
-    outputRatePerM = 3000; // $0.30
+  const vaultSecret = await getDecryptedSecret(companyId, normalizedKey);
+  if (vaultSecret) return vaultSecret;
+
+  if (ALLOWED_ENV_LLM_KEYS.has(normalizedKey) && isKnownLlmHost(baseUrl)) {
+    return process.env[normalizedKey] || '';
   }
 
-  // Microcents = tokens * (cents/1M) * 10,000 / 1,000,000 = tokens * (cents/1M) / 100
+  return '';
+}
+
+/**
+ * Infers which Vault/Env secret key name to use for an OpenAI-compatible provider URL.
+ */
+function inferSecretKeyName(baseUrl = '') {
+  const lower = String(baseUrl).toLowerCase();
+  if (lower.includes('openrouter.ai')) return 'OPENROUTER_API_KEY';
+  if (lower.includes('deepseek.com')) return 'DEEPSEEK_API_KEY';
+  if (lower.includes('mistral.ai')) return 'MISTRAL_API_KEY';
+  if (lower.includes('together.xyz')) return 'TOGETHER_API_KEY';
+  if (lower.includes('groq.com')) return 'GROQ_API_KEY';
+  if (lower.includes('api.x.ai')) return 'XAI_API_KEY';
+  if (lower.includes('models.inference.ai.azure.com') || lower.includes('github')) return 'GITHUB_TOKEN';
+  return 'OPENAI_API_KEY';
+}
+
+/**
+ * Calculates microcents cost based on tokens and provider rates.
+ * 1 USD cent = 10,000 microcents
+ */
+function calculateCostMicrocents(provider, model = '', inputTokens = 0, outputTokens = 0, baseUrl = '') {
+  const lowerModel = String(model).toLowerCase();
+
+  // Local models (Ollama/LM Studio) or OpenRouter :free models incur zero API cost
+  if (lowerModel.includes(':free') || (baseUrl && isLocalEndpoint(baseUrl))) {
+    return 0;
+  }
+
+  let inputRatePerM = 5900; // cents per 1M tokens ($0.59 default)
+  let outputRatePerM = 7900;
+
+  if (provider === 'gemini_llm' || lowerModel.includes('gemini')) {
+    inputRatePerM = 750; // $0.075
+    outputRatePerM = 3000; // $0.30
+  } else if (provider === 'anthropic_llm' || lowerModel.includes('claude')) {
+    inputRatePerM = 30000; // $3.00 / 1M
+    outputRatePerM = 150000; // $15.00 / 1M
+  } else if (lowerModel.includes('gpt-4o-mini') || lowerModel.includes('deepseek')) {
+    inputRatePerM = 1500; // $0.15 / 1M
+    outputRatePerM = 6000; // $0.60 / 1M
+  } else if (lowerModel.includes('gpt-4')) {
+    inputRatePerM = 25000; // $2.50 / 1M
+    outputRatePerM = 100000; // $10.00 / 1M
+  }
+
   const inputCost = Math.round((inputTokens * inputRatePerM) / 100);
   const outputCost = Math.round((outputTokens * outputRatePerM) / 100);
 
@@ -26,42 +113,115 @@ function calculateCostMicrocents(provider, model, inputTokens, outputTokens) {
 }
 
 /**
- * Universal Adapter Executor with Automatic 429 Failover (Groq -> Gemini)
- *
- * @param {Object} params
- * @param {Object} params.agent - Agent Mongoose model
- * @param {Array} params.messages - Prompt messages
- * @param {Function} [params.onLog] - Optional logger callback for live SSE output
- * @returns {Promise<{ toolCalls: Array, content: string, usage: Object, providerUsed: string, costMicrocents: number }>}
+ * Universal Adapter Executor supporting Groq, Gemini, OpenAI-Compatible (OpenRouter/OpenAI/DeepSeek/Ollama),
+ * Anthropic Claude, and External HTTP Webhooks.
  */
-async function executeAdapter({ agent, messages, onLog = () => {} }) {
+async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = () => {} }) {
   const adapterType = agent.adapter || agent.adapterType || 'groq_llm';
   const model = agent.model || agent.adapterConfig?.model;
+  const baseUrl = agent.baseUrl || agent.adapterConfig?.baseUrl || '';
+  const configuredSecretKey = agent.secretKeyName || agent.adapterConfig?.secretKeyName || '';
   const webhookUrl = agent.webhookUrl || agent.adapterConfig?.webhookUrl;
   const companyId = agent.companyId;
 
   // 1. Webhook Adapter Execution
   if (adapterType === 'http_webhook') {
-    onLog('SYSTEM', `Dispatching context to external webhook: ${webhookUrl}`);
-    const secret = (await getDecryptedSecret(companyId, 'WEBHOOK_SECRET')) || process.env.WEBHOOK_SECRET;
+    const safeWebhookUrl = await validateExternalUrl(webhookUrl);
+    onLog('SYSTEM', `Dispatching context to external webhook: ${safeWebhookUrl}`);
+    const secret = await getDecryptedSecret(companyId, 'WEBHOOK_SECRET');
     const result = await callWebhook({
-      webhookUrl,
+      webhookUrl: safeWebhookUrl,
       secretKey: secret,
       payload: {
         agentId: agent._id,
         companyId: companyId ? companyId.toString() : undefined,
         callbackPaths: { mcp: '/api/mcp' },
         messages,
-      }
+      },
     });
     return {
       ...result,
       providerUsed: 'http_webhook',
-      costMicrocents: 0
+      costMicrocents: 0,
     };
   }
 
-  // Check available keys
+  // 2. Universal OpenAI-Compatible Adapter (OpenRouter, OpenAI, DeepSeek, Ollama, Custom)
+  if (adapterType === 'openai_compatible') {
+    const rawBaseUrl = baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+    const allowLocal =
+      process.env.ALLOW_LOCAL_TOOLS === 'true' ||
+      (process.env.NODE_ENV !== 'production' && isLocalEndpoint(rawBaseUrl));
+    const resolvedBaseUrl = await validateExternalUrl(rawBaseUrl, {
+      allowLocalhost: allowLocal,
+    });
+    const resolvedModel = model || 'gpt-4o-mini';
+    const keyName = configuredSecretKey || inferSecretKeyName(resolvedBaseUrl);
+    const apiKey = await resolveAdapterSecret({
+      companyId,
+      keyName,
+      baseUrl: resolvedBaseUrl,
+    });
+
+    onLog('SYSTEM', `Invoking OpenAI-compatible model (${resolvedModel}) via ${resolvedBaseUrl}...`);
+    const result = await callOpenAICompatible({
+      apiKey,
+      baseUrl: resolvedBaseUrl,
+      model: resolvedModel,
+      messages,
+      tools,
+    });
+
+    const costMicrocents = calculateCostMicrocents(
+      'openai_compatible',
+      resolvedModel,
+      result.usage.inputTokens,
+      result.usage.outputTokens,
+      resolvedBaseUrl
+    );
+
+    return {
+      ...result,
+      providerUsed: 'openai_compatible',
+      modelUsed: resolvedModel,
+      costMicrocents,
+    };
+  }
+
+  // 3. Direct Anthropic Claude Adapter
+  if (adapterType === 'anthropic_llm') {
+    const resolvedModel = model || 'claude-3-5-sonnet-latest';
+    const keyName = configuredSecretKey || 'ANTHROPIC_API_KEY';
+    const apiKey = await resolveAdapterSecret({
+      companyId,
+      keyName,
+      baseUrl: 'https://api.anthropic.com',
+    });
+
+    onLog('SYSTEM', `Invoking Anthropic Claude (${resolvedModel})...`);
+    const result = await callAnthropic({
+      apiKey,
+      model: resolvedModel,
+      messages,
+      tools,
+    });
+
+    const costMicrocents = calculateCostMicrocents(
+      'anthropic_llm',
+      resolvedModel,
+      result.usage.inputTokens,
+      result.usage.outputTokens
+    );
+
+    return {
+      ...result,
+      providerUsed: 'anthropic_llm',
+      modelUsed: resolvedModel,
+      costMicrocents,
+    };
+  }
+
+  // Check available keys for Groq / Gemini
   const groqKey = (await getDecryptedSecret(companyId, 'GROQ_API_KEY')) || process.env.GROQ_API_KEY;
   const geminiKey = (await getDecryptedSecret(companyId, 'GEMINI_API_KEY')) || process.env.GEMINI_API_KEY;
 
@@ -73,7 +233,8 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
     const result = await callGemini({
       apiKey: geminiKey,
       model: selectedGeminiModel,
-      messages
+      messages,
+      tools,
     });
 
     const costMicrocents = calculateCostMicrocents(
@@ -87,11 +248,11 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
       ...result,
       providerUsed: 'gemini_llm',
       modelUsed: selectedGeminiModel,
-      costMicrocents
+      costMicrocents,
     };
   }
 
-  // 2. Groq LLM Adapter Execution with Auto 429 Failover
+  // 4. Groq LLM Adapter Execution with Auto 429 Failover
   if (adapterType === 'groq_llm') {
     const selectedGroqModel = model || 'llama-3.3-70b-versatile';
     try {
@@ -99,7 +260,8 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
       const result = await callGroq({
         apiKey: groqKey,
         model: selectedGroqModel,
-        messages
+        messages,
+        tools,
       });
 
       const costMicrocents = calculateCostMicrocents(
@@ -113,19 +275,20 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
         ...result,
         providerUsed: 'groq_llm',
         modelUsed: selectedGroqModel,
-        costMicrocents
+        costMicrocents,
       };
     } catch (err) {
       if (err instanceof GroqRateLimitError || err.statusCode === 429) {
         onLog('WARN', `Groq 429 Rate Limit encountered. Waiting 2s before failover to Gemini...`);
-        await new Promise(resolve => setTimeout(resolve, 2000)); // 2-second backoff
+        await new Promise((resolve) => setTimeout(resolve, 2000));
 
         if (geminiKey) {
           onLog('SYSTEM', `Failing over execution to Google Gemini (${defaultGeminiModel})...`);
           const geminiResult = await callGemini({
             apiKey: geminiKey,
             model: defaultGeminiModel,
-            messages
+            messages,
+            tools,
           });
 
           const costMicrocents = calculateCostMicrocents(
@@ -139,7 +302,7 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
             ...geminiResult,
             providerUsed: 'gemini_llm',
             modelUsed: defaultGeminiModel,
-            costMicrocents
+            costMicrocents,
           };
         } else {
           onLog('ERROR', `Groq rate-limited and no GEMINI_API_KEY found in vault for failover.`);
@@ -150,14 +313,15 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
     }
   }
 
-  // 3. Gemini LLM Direct Adapter
+  // 5. Gemini LLM Direct Adapter
   if (adapterType === 'gemini_llm') {
     const selectedGeminiModel = model || defaultGeminiModel;
     onLog('SYSTEM', `Invoking Gemini LLM (${selectedGeminiModel})...`);
     const result = await callGemini({
       apiKey: geminiKey,
       model: selectedGeminiModel,
-      messages
+      messages,
+      tools,
     });
 
     const costMicrocents = calculateCostMicrocents(
@@ -171,7 +335,7 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
       ...result,
       providerUsed: 'gemini_llm',
       modelUsed: selectedGeminiModel,
-      costMicrocents
+      costMicrocents,
     };
   }
 
@@ -180,5 +344,6 @@ async function executeAdapter({ agent, messages, onLog = () => {} }) {
 
 module.exports = {
   calculateCostMicrocents,
-  executeAdapter
+  inferSecretKeyName,
+  executeAdapter,
 };

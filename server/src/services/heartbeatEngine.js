@@ -17,6 +17,8 @@ const { checkoutIssue, releaseIssueLock } = require('./issueLockService');
 const { getUnfinishedBlockers } = require('./issueDependencyService');
 const { canAgentExecute, enqueueWakeup } = require('./wakeupQueue');
 const { executeAdapter } = require('../adapters/adapterExecutor');
+const { buildToolsForAgent, executeCustomTool } = require('./customToolExecutor');
+const { executeWikipediaSearch, executeFetchPublicUrl } = require('./builtinWebTools');
 const { allocateIssueKey } = require('../utils/issueKey');
 
 // Global event bus for streaming SSE events to connected frontend clients
@@ -28,7 +30,7 @@ const MAX_TOOL_STEPS = 5;
 /**
  * Executes a single tool action returned by the LLM
  */
-async function executeToolAction({ toolCall, agent, currentIssue, run, onLog }) {
+async function executeToolAction({ toolCall, agent, currentIssue, run, customToolMap, onLog }) {
   const { name, arguments: args } = toolCall;
   onLog('TOOL_CALL', `Executing tool [${name}]: ${JSON.stringify(args)}`);
 
@@ -182,7 +184,49 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, onLog }) 
       return { success: true, approvalId: approval._id };
     }
 
+    case 'wikipedia_search': {
+      const wikiResult = await executeWikipediaSearch({
+        query: args.query,
+        limit: args.limit,
+      });
+      if (wikiResult.success) {
+        onLog('SUCCESS', `Wikipedia search returned ${wikiResult.results.length} result(s) for "${wikiResult.query}".`);
+      } else {
+        onLog('WARN', `Wikipedia search issue: ${wikiResult.error}`);
+      }
+      return wikiResult;
+    }
+
+    case 'fetch_public_url': {
+      try {
+        const pageResult = await executeFetchPublicUrl({ url: args.url });
+        if (pageResult.success) {
+          onLog('SUCCESS', `Fetched public URL (${pageResult.text.length} chars): ${pageResult.url}`);
+        } else {
+          onLog('WARN', `Public URL fetch failed: ${pageResult.error}`);
+        }
+        return pageResult;
+      } catch (urlErr) {
+        onLog('ERROR', `Blocked or invalid URL [${args.url}]: ${urlErr.message}`);
+        return { success: false, error: urlErr.message };
+      }
+    }
+
     default:
+      if (customToolMap && customToolMap.has(name)) {
+        const customTool = customToolMap.get(name);
+        try {
+          return await executeCustomTool({
+            tool: customTool,
+            args,
+            companyId: agent.companyId,
+            onLog,
+          });
+        } catch (toolErr) {
+          onLog('ERROR', `External tool [${name}] failed: ${toolErr.message}`);
+          return { success: false, error: toolErr.message };
+        }
+      }
       onLog('WARN', `Unrecognized tool call: ${name}`);
       return { success: false, error: `Unknown tool: ${name}` };
   }
@@ -406,10 +450,25 @@ async function executeHeartbeat({
           .join('\n\n')}`
       : '';
 
+    // Attached Enabled Custom / External MCP Tools
+    const { tools: agentTools, customTools, customToolMap } = await buildToolsForAgent(agent);
+    if (customTools.length > 0) {
+      onLog(
+        'SYSTEM',
+        `Loaded ${customTools.length} external tool(s): ${customTools.map((t) => `${t.name} (${t.kind})`).join(', ')}`
+      );
+    }
+
+    const customToolsSection = customTools.length > 0
+      ? `\n\nAttached External Tools / MCP Integrations:\n${customTools
+          .map((t) => `- ${t.name}: ${t.description}`)
+          .join('\n')}`
+      : '';
+
     // Assembling Compact Context Prompt
     const systemPrompt = `You are ${agent.name}, the ${agent.title || agent.role} of an autonomous AI workforce company.
 Role Description & Instructions:
-${agent.instructionsMarkdown || 'Execute your assigned company duties thoroughly.'}${skillsSection}
+${agent.instructionsMarkdown || 'Execute your assigned company duties thoroughly.'}${skillsSection}${customToolsSection}
 
 Subordinate Team:
 ${subordinates.map(s => `- ${s.name} (${s.role}, ${s.title || ''}) [${s.status}]`).join('\n') || 'None'}
@@ -451,6 +510,7 @@ Operating Rules:
       const adapterResult = await executeAdapter({
         agent,
         messages,
+        tools: agentTools,
         onLog
       });
 
@@ -475,6 +535,7 @@ Operating Rules:
           agent,
           currentIssue: lockedIssue,
           run,
+          customToolMap,
           onLog
         });
         executedToolCount += 1;

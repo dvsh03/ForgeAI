@@ -110,10 +110,13 @@ router.get('/:cid/agents', requireCompanyMember, async (req, res) => {
         companyId: agent.companyId.toString(),
         reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
         skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
+        customToolIds: Array.isArray(agent.customToolIds) ? agent.customToolIds.map((t) => t.toString()) : [],
         title: agent.title || '',
         adapterType: agent.adapter,
         adapterConfig: {
           model: agent.model,
+          baseUrl: agent.baseUrl || '',
+          secretKeyName: agent.secretKeyName || '',
           webhookUrl: agent.webhookUrl || '',
           heartbeatCron: agent.heartbeatCron || '',
           autoHeartbeatEnabled: Boolean(agent.autoHeartbeatEnabled),
@@ -147,6 +150,9 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
       role,
       adapterType = 'groq_llm',
       model = 'llama-3.3-70b-versatile',
+      baseUrl = '',
+      secretKeyName = '',
+      webhookUrl = '',
       budgetMonthlyCents = 250,
       reportsTo = null,
     } = req.body;
@@ -157,7 +163,7 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
     if (typeof role !== 'string' || !role.trim()) {
       return res.status(400).json({ error: 'Agent role is required' });
     }
-    if (!['groq_llm', 'gemini_llm', 'http_webhook'].includes(adapterType)) {
+    if (!['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(adapterType)) {
       return res.status(400).json({ error: 'Unsupported agent adapter' });
     }
     if (!Number.isFinite(budgetMonthlyCents) || budgetMonthlyCents < 0) {
@@ -170,6 +176,10 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
         return res.status(400).json({ error: 'Manager must belong to this company' });
       }
     }
+
+    const cleanBaseUrl = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+    const cleanSecretKey = typeof secretKeyName === 'string' ? secretKeyName.trim().toUpperCase() : '';
+    const cleanWebhookUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
 
     const existingAgentsCount = await Agent.countDocuments({ companyId: req.company._id });
     if (req.company.requireHireApproval && existingAgentsCount > 0 && req.body.bypassApproval !== true) {
@@ -189,6 +199,9 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
           reportsTo: reportsTo || null,
           adapterType,
           model: typeof model === 'string' && model.trim() ? model.trim() : 'llama-3.3-70b-versatile',
+          baseUrl: cleanBaseUrl,
+          secretKeyName: cleanSecretKey,
+          webhookUrl: cleanWebhookUrl,
           budgetMonthlyCents,
         },
         status: 'pending',
@@ -221,6 +234,9 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
       reportsTo,
       adapter: adapterType,
       model: typeof model === 'string' && model.trim() ? model.trim() : 'llama-3.3-70b-versatile',
+      baseUrl: cleanBaseUrl,
+      secretKeyName: cleanSecretKey,
+      webhookUrl: cleanWebhookUrl,
       instructionsMarkdown: '',
       budgetMonthlyCents,
       status: 'idle',
@@ -233,8 +249,15 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
       title: created.title,
       role: created.role,
       reportsTo: created.reportsTo,
+      skillIds: [],
+      customToolIds: [],
       adapterType: created.adapter,
-      adapterConfig: { model: created.model },
+      adapterConfig: {
+        model: created.model,
+        baseUrl: created.baseUrl || '',
+        secretKeyName: created.secretKeyName || '',
+        webhookUrl: created.webhookUrl || '',
+      },
       status: created.status,
       budgetMonthlyCents: created.budgetMonthlyCents,
       spentMonthlyMicrocents: created.spentMonthlyMicrocents,

@@ -16,6 +16,7 @@ const skillRoutes = require('./routes/skills');
 const routineRoutes = require('./routes/routines');
 const inboxRoutes = require('./routes/inbox');
 const mcpRoutes = require('./routes/mcp');
+const customToolRoutes = require('./routes/customTools');
 const { auditLogMiddleware } = require('./middleware/auditLog');
 
 const app = express();
@@ -80,6 +81,7 @@ app.use('/api', projectRoutes);
 app.use('/api', skillRoutes);
 app.use('/api', routineRoutes);
 app.use('/api', inboxRoutes);
+app.use('/api', customToolRoutes);
 app.use('/api', issueRoutes);
 
 // Catch 404 for undefined routes
@@ -95,9 +97,9 @@ app.use((err, req, res, next) => {
   const statusCode = err.statusCode || 500;
   const isProd = process.env.NODE_ENV === 'production';
 
-  // Sanitize error message to ensure no API keys or credentials leak
+  // Sanitize error message to ensure no API keys, DB URIs, or credentials leak
   let safeMessage = err.message || 'An unexpected internal server error occurred';
-  if (/gsk_|AIzaSy|sk-|bearer/i.test(safeMessage)) {
+  if (/gsk_|AIzaSy|sk-|ghp_|xoxb-|bearer|mongodb(\+srv)?:\/\/|authorization/i.test(safeMessage)) {
     safeMessage = 'A credential error occurred. Details redacted for security.';
   }
 

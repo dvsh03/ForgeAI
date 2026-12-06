@@ -39,7 +39,7 @@ const agentSchema = new mongoose.Schema(
     },
     adapter: {
       type: String,
-      enum: ['groq_llm', 'gemini_llm', 'http_webhook'],
+      enum: ['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'],
       default: 'groq_llm',
     },
     model: {
@@ -47,11 +47,28 @@ const agentSchema = new mongoose.Schema(
       default: 'llama-3.3-70b-versatile',
       trim: true,
     },
+    baseUrl: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    secretKeyName: {
+      type: String,
+      default: '',
+      trim: true,
+      uppercase: true,
+    },
     webhookUrl: {
       type: String,
       default: '',
       trim: true,
     },
+    customToolIds: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'CustomTool',
+      },
+    ],
     heartbeatCron: {
       type: String,
       default: '',

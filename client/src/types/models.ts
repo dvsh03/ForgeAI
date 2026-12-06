@@ -34,7 +34,12 @@ export type AgentStatus =
   | 'error'
   | 'terminated';
 
-export type AgentAdapterType = 'groq_llm' | 'gemini_llm' | 'http_webhook';
+export type AgentAdapterType =
+  | 'groq_llm'
+  | 'gemini_llm'
+  | 'openai_compatible'
+  | 'anthropic_llm'
+  | 'http_webhook';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -120,10 +125,12 @@ export interface Agent {
   title?: string;
   reportsTo?: string | null;    // parent agent _id
   skillIds?: string[];
+  customToolIds?: string[];
   instructionsMarkdown: string;
   adapterType: AgentAdapterType;
   adapterConfig: {
     model?: string;
+    baseUrl?: string;
     webhookUrl?: string;
     secretKeyName?: string;
     heartbeatCron?: string;
@@ -175,6 +182,25 @@ export interface Skill {
   description?: string;
   contentMarkdown: string;
   version: number;
+  isEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomTool {
+  _id: string;
+  companyId: string;
+  name: string;
+  displayName?: string;
+  description: string;
+  kind: 'http_json' | 'mcp_server';
+  endpointUrl: string;
+  httpMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  mcpToolName?: string;
+  parametersSchema?: Record<string, unknown>;
+  authHeaderName?: string;
+  authPrefix?: string;
+  secretKeyName?: string;
   isEnabled: boolean;
   createdAt: string;
   updatedAt: string;

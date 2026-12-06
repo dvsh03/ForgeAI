@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Copy, KeyRound, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
-import type { Agent, AgentApiKeyItem, Skill } from '../types/models';
+import { BookOpen, Copy, Globe, KeyRound, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import type { Agent, AgentAdapterType, AgentApiKeyItem, CustomTool, Skill } from '../types/models';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 
 interface AgentDrawerProps {
@@ -13,11 +13,18 @@ interface AgentDrawerProps {
 export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete }: AgentDrawerProps) {
   const [tab, setTab] = useState<'instructions' | 'history' | 'budget' | 'skills'>('instructions');
   const [draft, setDraft] = useState(agent.instructionsMarkdown);
+  const [adapterType, setAdapterType] = useState<AgentAdapterType>(agent.adapterType);
+  const [model, setModel] = useState(agent.adapterConfig.model || '');
+  const [baseUrl, setBaseUrl] = useState(agent.adapterConfig.baseUrl || '');
+  const [secretKeyName, setSecretKeyName] = useState(agent.adapterConfig.secretKeyName || '');
+  const [webhookUrl, setWebhookUrl] = useState(agent.adapterConfig.webhookUrl || '');
   const [budget, setBudget] = useState(agent.budgetMonthlyCents);
   const [heartbeatCron, setHeartbeatCron] = useState(agent.adapterConfig.heartbeatCron || '0 * * * *');
   const [autoHeartbeatEnabled, setAutoHeartbeatEnabled] = useState(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>(agent.skillIds || []);
+  const [selectedToolIds, setSelectedToolIds] = useState<string[]>(agent.customToolIds || []);
   const [companySkills, setCompanySkills] = useState<Skill[]>([]);
+  const [companyTools, setCompanyTools] = useState<CustomTool[]>([]);
   const [apiKeys, setApiKeys] = useState<AgentApiKeyItem[]>([]);
   const [newKeyLabel, setNewKeyLabel] = useState('External MCP Client');
   const [revealedToken, setRevealedToken] = useState('');
@@ -27,10 +34,16 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
 
   useEffect(() => {
     setDraft(agent.instructionsMarkdown);
+    setAdapterType(agent.adapterType);
+    setModel(agent.adapterConfig.model || '');
+    setBaseUrl(agent.adapterConfig.baseUrl || '');
+    setSecretKeyName(agent.adapterConfig.secretKeyName || '');
+    setWebhookUrl(agent.adapterConfig.webhookUrl || '');
     setBudget(agent.budgetMonthlyCents);
     setHeartbeatCron(agent.adapterConfig.heartbeatCron || '0 * * * *');
     setAutoHeartbeatEnabled(Boolean(agent.adapterConfig.autoHeartbeatEnabled));
     setSelectedSkillIds(agent.skillIds || []);
+    setSelectedToolIds(agent.customToolIds || []);
     setRevealedToken('');
     setErrorMessage('');
   }, [agent]);
@@ -47,6 +60,9 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
       apiGet<{ skills: Skill[] }>(`/api/companies/${agent.companyId}/skills`)
         .then((res) => setCompanySkills(res.skills || []))
         .catch(() => setCompanySkills([]));
+      apiGet<{ tools: CustomTool[] }>(`/api/companies/${agent.companyId}/tools`)
+        .then((res) => setCompanyTools(res.tools || []))
+        .catch(() => setCompanyTools([]));
       apiGet<{ apiKeys: AgentApiKeyItem[] }>(`/api/agents/${agent._id}/api-keys`)
         .then((res) => setApiKeys(res.apiKeys || []))
         .catch(() => setApiKeys([]));
@@ -58,9 +74,15 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
     try {
       const updated = await apiPost<Agent>(`/api/agents/${agent._id}/revisions/${revisionId}/rollback`);
       setDraft(updated.instructionsMarkdown);
+      setAdapterType(updated.adapterType);
+      setModel(updated.adapterConfig.model || '');
+      setBaseUrl(updated.adapterConfig.baseUrl || '');
+      setSecretKeyName(updated.adapterConfig.secretKeyName || '');
+      setWebhookUrl(updated.adapterConfig.webhookUrl || '');
       setBudget(updated.budgetMonthlyCents);
       setHeartbeatCron(updated.adapterConfig.heartbeatCron || '0 * * * *');
       setAutoHeartbeatEnabled(Boolean(updated.adapterConfig.autoHeartbeatEnabled));
+      setSelectedToolIds(updated.customToolIds || []);
       onUpdated(updated);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to roll back agent configuration.');
@@ -73,10 +95,16 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
     try {
       const updated = await apiPatch<Agent>(`/api/agents/${agent._id}`, {
         instructionsMarkdown: draft,
+        adapterType,
+        model,
+        baseUrl,
+        secretKeyName,
+        webhookUrl,
         budgetMonthlyCents: budget,
         heartbeatCron,
         autoHeartbeatEnabled,
         skillIds: selectedSkillIds,
+        customToolIds: selectedToolIds,
       });
       onUpdated(updated);
     } catch (error) {
@@ -89,6 +117,12 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
   const toggleSkill = (skillId: string) => {
     setSelectedSkillIds((prev) =>
       prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
+    );
+  };
+
+  const toggleTool = (toolId: string) => {
+    setSelectedToolIds((prev) =>
+      prev.includes(toolId) ? prev.filter((id) => id !== toolId) : [...prev, toolId],
     );
   };
 
@@ -165,6 +199,42 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
         )}
         {tab === 'budget' && (
           <div className="space-y-4">
+            <label className="block text-xs text-zinc-400">AI Provider Adapter
+              <select
+                value={adapterType}
+                onChange={(e) => setAdapterType(e.target.value as AgentAdapterType)}
+                className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200"
+              >
+                <option value="groq_llm">Groq</option>
+                <option value="gemini_llm">Gemini</option>
+                <option value="openai_compatible">Universal (OpenRouter / OpenAI / DeepSeek / Ollama)</option>
+                <option value="anthropic_llm">Anthropic Claude</option>
+                <option value="http_webhook">HTTP Webhook</option>
+              </select>
+            </label>
+            <label className="block text-xs text-zinc-400">Model
+              <input value={model} onChange={(e) => setModel(e.target.value)} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200" />
+            </label>
+            {adapterType === 'openai_compatible' && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs text-zinc-400">Base URL
+                  <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://openrouter.ai/api/v1" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                </label>
+                <label className="block text-xs text-zinc-400">Vault Secret Key Name
+                  <input value={secretKeyName} onChange={(e) => setSecretKeyName(e.target.value.toUpperCase())} placeholder="OPENROUTER_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                </label>
+              </div>
+            )}
+            {adapterType === 'anthropic_llm' && (
+              <label className="block text-xs text-zinc-400">Vault Secret Key Name
+                <input value={secretKeyName} onChange={(e) => setSecretKeyName(e.target.value.toUpperCase())} placeholder="ANTHROPIC_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+              </label>
+            )}
+            {adapterType === 'http_webhook' && (
+              <label className="block text-xs text-zinc-400">Webhook URL
+                <input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://your-agent.example.com/run" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+              </label>
+            )}
             <label className="block text-xs text-zinc-400">Monthly budget (USD cents)
               <input type="number" min="0" value={budget} onChange={(event) => setBudget(Number(event.target.value))} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200" />
             </label>
@@ -212,6 +282,41 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
                         checked={selectedSkillIds.includes(skill._id)}
                         onChange={() => toggleSkill(skill._id)}
                         className="h-4 w-4 accent-violet-600"
+                      />
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-zinc-800 pt-5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                <Globe className="h-4 w-4 text-emerald-400" />
+                Attached External Tools &amp; MCP Integrations
+              </div>
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Enable external HTTP APIs or MCP server tools this agent can invoke during runs (click Save changes below).
+              </p>
+              <div className="mt-3 space-y-2">
+                {companyTools.length === 0 ? (
+                  <p className="text-xs text-zinc-500">No external tools defined yet. Add some under Skills &rarr; External Tools &amp; MCP.</p>
+                ) : (
+                  companyTools.map((tool) => (
+                    <label
+                      key={tool._id}
+                      className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="font-mono font-medium text-zinc-200">
+                          {tool.name} <span className="text-[10px] text-cyan-400">({tool.kind})</span>
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-500">{tool.description}</p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={selectedToolIds.includes(tool._id)}
+                        onChange={() => toggleTool(tool._id)}
+                        className="h-4 w-4 accent-emerald-500"
                       />
                     </label>
                   ))

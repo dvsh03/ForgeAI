@@ -3,6 +3,7 @@ import { BookOpen, Plus, Save, Trash2 } from 'lucide-react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import type { Skill } from '../types/models';
 import AnimatedDialog from '../components/AnimatedDialog';
+import CustomToolsPanel from '../components/CustomToolsPanel';
 import { useToast } from '../components/ToastProvider';
 
 const STARTER_SKILL_TEMPLATES = [
@@ -22,6 +23,7 @@ const STARTER_SKILL_TEMPLATES = [
 
 export default function SkillsPage({ companyId }: { companyId: string }) {
   const toast = useToast();
+  const [activeTab, setActiveTab] = useState<'skills' | 'tools'>('skills');
   const [skills, setSkills] = useState<Skill[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [draftMarkdown, setDraftMarkdown] = useState('');
@@ -155,26 +157,55 @@ export default function SkillsPage({ companyId }: { companyId: string }) {
 
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold text-zinc-100">
-            Reusable Skills Library
+            Skills &amp; External Tools
           </h1>
           <p className="mt-1 text-xs text-zinc-500">
-            Versioned Markdown SOPs attached to agents in Org Chart and injected into heartbeat prompts.
+            Reusable Markdown SOPs and dynamic external REST / MCP tools attached to AI agents.
           </p>
         </div>
+        {activeTab === 'skills' && (
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Skill
+          </button>
+        )}
+      </div>
+
+      <div className="mb-6 flex gap-2 border-b border-zinc-800">
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+          onClick={() => setActiveTab('skills')}
+          className={`border-b-2 px-3 py-2 text-xs font-medium ${
+            activeTab === 'skills'
+              ? 'border-violet-500 text-violet-300'
+              : 'border-transparent text-zinc-500 hover:text-zinc-300'
+          }`}
         >
-          <Plus className="h-3.5 w-3.5" />
-          New Skill
+          Prompt Skills ({skills.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('tools')}
+          className={`border-b-2 px-3 py-2 text-xs font-medium ${
+            activeTab === 'tools'
+              ? 'border-cyan-500 text-cyan-300'
+              : 'border-transparent text-zinc-500 hover:text-zinc-300'
+          }`}
+        >
+          External Tools &amp; MCP
         </button>
       </div>
 
-      {loading ? (
+      {activeTab === 'tools' ? (
+        <CustomToolsPanel companyId={companyId} />
+      ) : loading ? (
         <div className="h-64 animate-pulse rounded-xl bg-zinc-900" />
       ) : skills.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center">

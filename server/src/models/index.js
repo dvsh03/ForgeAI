@@ -16,6 +16,7 @@ const Project = require('./Project');
 const Skill = require('./Skill');
 const Routine = require('./Routine');
 const AgentApiKey = require('./AgentApiKey');
+const CustomTool = require('./CustomTool');
 
 module.exports = {
   User,
@@ -36,5 +37,6 @@ module.exports = {
   Skill,
   Routine,
   AgentApiKey,
+  CustomTool,
 };
 

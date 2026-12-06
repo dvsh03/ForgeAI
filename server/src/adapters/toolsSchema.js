@@ -100,6 +100,35 @@ const AGENT_TOOLS = [
         required: ['role', 'title', 'justification']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'wikipedia_search',
+      description: 'Searches Wikipedia (free, zero-key) for factual research, technical concepts, or background context and returns article summaries and URLs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Topic or search keywords to look up on Wikipedia' },
+          limit: { type: 'number', description: 'Number of results (1-5, default 3)' }
+        },
+        required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_public_url',
+      description: 'Reads clean text or JSON from a public http/https webpage URL for research or reference.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Public https:// or http:// URL to read' }
+        },
+        required: ['url']
+      }
+    }
   }
 ];
 

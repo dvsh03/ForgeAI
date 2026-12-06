@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const Company = require('../models/Company');
+const { getJwtSecret } = require('../utils/jwtConfig');
 
 /**
  * Verifies JWT token from Authorization header and attaches authenticated user to req.user.
@@ -16,7 +17,7 @@ const authenticateJWT = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const secret = process.env.JWT_SECRET || 'forgeai_jwt_secret_dev_key_fallback';
+    const secret = getJwtSecret();
 
     let decoded;
     try {

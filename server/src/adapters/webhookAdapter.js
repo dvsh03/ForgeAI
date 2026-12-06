@@ -1,3 +1,5 @@
+const { safeExternalFetch } = require('../utils/ssrfGuard');
+
 /**
  * HTTP Webhook Adapter for dispatching agent context to custom HTTP endpoints
  *
@@ -25,7 +27,7 @@ async function callWebhook({ webhookUrl, secretKey, payload }) {
   const timeoutId = setTimeout(() => controller.abort(), 10000); // 10-second timeout
 
   try {
-    const response = await fetch(webhookUrl, {
+    const response = await safeExternalFetch(webhookUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),

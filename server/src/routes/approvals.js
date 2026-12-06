@@ -59,8 +59,11 @@ router.post('/:approvalId/decide', async (req, res) => {
         title: typeof payload.title === 'string' ? payload.title.trim() : '',
         role: payload.role.trim(),
         reportsTo: managerId || null,
-        adapter: ['groq_llm', 'gemini_llm', 'http_webhook'].includes(payload.adapterType) ? payload.adapterType : 'groq_llm',
+        adapter: ['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(payload.adapterType) ? payload.adapterType : 'groq_llm',
         model: typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : 'llama-3.3-70b-versatile',
+        baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '',
+        secretKeyName: typeof payload.secretKeyName === 'string' ? payload.secretKeyName.trim().toUpperCase() : '',
+        webhookUrl: typeof payload.webhookUrl === 'string' ? payload.webhookUrl.trim() : '',
         budgetMonthlyCents: Number.isFinite(payload.budgetMonthlyCents) && payload.budgetMonthlyCents >= 0
           ? payload.budgetMonthlyCents
           : 250,

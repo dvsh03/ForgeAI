@@ -360,5 +360,75 @@ describe('Auth Endpoints (Integration Tests)', () => {
       createTransportSpy.mockRestore();
     }
   });
+
+  it('rejects disposable/temp-mail domains on POST /api/auth/register', async () => {
+    for (const domain of ['tempmail.com', 'yopmail.com', 'mailinator.com']) {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({
+          name: 'Temp User',
+          email: `spammer@${domain}`,
+          password: 'password123',
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/disposable|temporary/i);
+    }
+  });
+
+  it('verifies DNS MX records when checkDnsMx is enabled', async () => {
+    const dns = require('dns').promises;
+    const { verifyEmailDomain } = require('../../src/utils/emailValidator');
+
+    const resolveMxSpy = jest.spyOn(dns, 'resolveMx');
+    try {
+      resolveMxSpy.mockRejectedValueOnce(Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }));
+      const badDomain = await verifyEmailDomain('user@faltu-nonexistent-12345.com', { checkDnsMx: true });
+      expect(badDomain.valid).toBe(false);
+      expect(badDomain.reason).toMatch(/cannot receive emails|invalid/i);
+
+      resolveMxSpy.mockResolvedValueOnce([{ exchange: 'gmail-smtp-in.l.google.com', priority: 5 }]);
+      const goodDomain = await verifyEmailDomain('realuser@gmail.com', { checkDnsMx: true });
+      expect(goodDomain.valid).toBe(true);
+      expect(goodDomain.mxCount).toBe(1);
+    } finally {
+      resolveMxSpy.mockRestore();
+    }
+  });
+
+  it('requires JWT_SECRET in production and blocks in_app OTP exposure outside test mode', async () => {
+    const { getJwtSecret } = require('../../src/utils/jwtConfig');
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevJwt = process.env.JWT_SECRET;
+    try {
+      delete process.env.JWT_SECRET;
+      process.env.NODE_ENV = 'production';
+      expect(() => getJwtSecret()).toThrow(/JWT_SECRET environment variable is strictly required/i);
+
+      const otpRes = await request(app)
+        .post('/api/auth/otp/request')
+        .send({ email: 'production.user@gmail.com' });
+      expect(otpRes.status).toBe(503);
+      expect(otpRes.body.otp).toBeUndefined();
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevJwt !== undefined) process.env.JWT_SECRET = prevJwt;
+      else delete process.env.JWT_SECRET;
+    }
+  });
+
+  it('enforces sliding-window rate limiting (429) on repeated auth requests', async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await request(app)
+        .post('/api/auth/otp/request')
+        .set('x-test-rate-limit', 'true')
+        .send({ email: 'missing@gmail.com' });
+    }
+    const blockedRes = await request(app)
+      .post('/api/auth/otp/request')
+      .set('x-test-rate-limit', 'true')
+      .send({ email: 'missing@gmail.com' });
+    expect(blockedRes.status).toBe(429);
+    expect(blockedRes.body.error).toMatch(/too many/i);
+  });
 });
 

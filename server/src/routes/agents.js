@@ -7,6 +7,7 @@ const AgentApiKey = require('../models/AgentApiKey');
 const BudgetIncident = require('../models/BudgetIncident');
 const Issue = require('../models/Issue');
 const Skill = require('../models/Skill');
+const CustomTool = require('../models/CustomTool');
 const WakeupQueue = require('../models/WakeupQueue');
 const HeartbeatRun = require('../models/HeartbeatRun');
 const { executeHeartbeat } = require('../services/heartbeatEngine');
@@ -24,9 +25,12 @@ const serializeAgent = (agent) => ({
   role: agent.role,
   reportsTo: agent.reportsTo ? agent.reportsTo.toString() : null,
   skillIds: Array.isArray(agent.skillIds) ? agent.skillIds.map((s) => s.toString()) : [],
+  customToolIds: Array.isArray(agent.customToolIds) ? agent.customToolIds.map((t) => t.toString()) : [],
   adapterType: agent.adapter,
   adapterConfig: {
     model: agent.model,
+    baseUrl: agent.baseUrl || '',
+    secretKeyName: agent.secretKeyName || '',
     webhookUrl: agent.webhookUrl || '',
     heartbeatCron: agent.heartbeatCron || '',
     autoHeartbeatEnabled: Boolean(agent.autoHeartbeatEnabled),
@@ -65,7 +69,20 @@ router.use('/:agentId', loadAgent, requireCompanyMember);
 router.patch('/:agentId', async (req, res) => {
   try {
     const updates = {};
-    const { instructionsMarkdown, budgetMonthlyCents, adapterType, model, webhookUrl, heartbeatCron, autoHeartbeatEnabled, reportsTo, skillIds } = req.body;
+    const {
+      instructionsMarkdown,
+      budgetMonthlyCents,
+      adapterType,
+      model,
+      baseUrl,
+      secretKeyName,
+      webhookUrl,
+      heartbeatCron,
+      autoHeartbeatEnabled,
+      reportsTo,
+      skillIds,
+      customToolIds,
+    } = req.body;
 
     if (instructionsMarkdown !== undefined) {
       if (typeof instructionsMarkdown !== 'string' || instructionsMarkdown.length > 15000) {
@@ -80,7 +97,7 @@ router.patch('/:agentId', async (req, res) => {
       updates.budgetMonthlyCents = budgetMonthlyCents;
     }
     if (adapterType !== undefined) {
-      if (!['groq_llm', 'gemini_llm', 'http_webhook'].includes(adapterType)) {
+      if (!['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(adapterType)) {
         return res.status(400).json({ error: 'Unsupported agent adapter' });
       }
       updates.adapter = adapterType;
@@ -90,6 +107,26 @@ router.patch('/:agentId', async (req, res) => {
         return res.status(400).json({ error: 'Model must be a non-empty string of at most 200 characters' });
       }
       updates.model = model.trim();
+    }
+    if (baseUrl !== undefined) {
+      if (typeof baseUrl !== 'string' || baseUrl.length > 2000) {
+        return res.status(400).json({ error: 'Base URL must be a string of at most 2000 characters' });
+      }
+      const trimmedBaseUrl = baseUrl.trim();
+      if (trimmedBaseUrl && !/^https?:\/\//i.test(trimmedBaseUrl)) {
+        return res.status(400).json({ error: 'Base URL must start with http:// or https://' });
+      }
+      updates.baseUrl = trimmedBaseUrl;
+    }
+    if (secretKeyName !== undefined) {
+      if (typeof secretKeyName !== 'string' || secretKeyName.length > 64) {
+        return res.status(400).json({ error: 'Secret key name must be at most 64 characters' });
+      }
+      const cleanedKey = secretKeyName.trim().toUpperCase();
+      if (cleanedKey && !/^[A-Z0-9_]{2,64}$/.test(cleanedKey)) {
+        return res.status(400).json({ error: 'Secret key name must use uppercase letters, numbers, and underscores' });
+      }
+      updates.secretKeyName = cleanedKey;
     }
     if (webhookUrl !== undefined) {
       if (typeof webhookUrl !== 'string' || webhookUrl.length > 2000) {
@@ -159,6 +196,24 @@ router.patch('/:agentId', async (req, res) => {
         }
       }
       updates.skillIds = uniqueIds;
+    }
+    if (customToolIds !== undefined) {
+      if (!Array.isArray(customToolIds)) {
+        return res.status(400).json({ error: 'customToolIds must be an array of tool IDs' });
+      }
+      const uniqueToolIds = [...new Set(customToolIds.map((id) => String(id || '').trim()).filter(Boolean))];
+      for (const tid of uniqueToolIds) {
+        if (!mongoose.Types.ObjectId.isValid(tid)) {
+          return res.status(400).json({ error: 'Invalid tool ID format in customToolIds' });
+        }
+      }
+      if (uniqueToolIds.length > 0) {
+        const count = await CustomTool.countDocuments({ _id: { $in: uniqueToolIds }, companyId: req.agent.companyId });
+        if (count !== uniqueToolIds.length) {
+          return res.status(400).json({ error: 'All attached custom tools must belong to this company' });
+        }
+      }
+      updates.customToolIds = uniqueToolIds;
     }
 
     const before = req.agent.toObject();
@@ -240,7 +295,7 @@ router.post('/:agentId/revisions/:revisionId/rollback', async (req, res) => {
     }
 
     const snapshot = revision.snapshot || {};
-    const restoredFields = ['instructionsMarkdown', 'adapter', 'model', 'budgetMonthlyCents', 'webhookUrl', 'heartbeatCron', 'autoHeartbeatEnabled', 'skillIds'];
+    const restoredFields = ['instructionsMarkdown', 'adapter', 'model', 'baseUrl', 'secretKeyName', 'budgetMonthlyCents', 'webhookUrl', 'heartbeatCron', 'autoHeartbeatEnabled', 'skillIds', 'customToolIds'];
     for (const field of restoredFields) {
       if (snapshot[field] !== undefined) req.agent[field] = snapshot[field];
     }

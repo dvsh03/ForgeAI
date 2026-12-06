@@ -1,6 +1,8 @@
 const express = require('express');
 const User = require('../models/User');
 const { authenticateJWT } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/rateLimit');
+const { verifyEmailDomain } = require('../utils/emailValidator');
 const {
   getEmailProvider,
   sendPasswordResetEmail,
@@ -8,6 +10,17 @@ const {
 } = require('../services/emailService');
 
 const router = express.Router();
+
+const authRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Too many authentication attempts. Please try again in a few minutes.',
+});
+const otpRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Too many verification code requests. Please wait before trying again.',
+});
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const RESET_TTL_MINUTES = 15;
@@ -61,7 +74,7 @@ router.get('/email-status', (req, res) => {
  * @desc    Register a new user account
  * @access  Public
  */
-router.post('/register', async (req, res) => {
+router.post('/register', authRateLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body;
 
@@ -77,6 +90,11 @@ router.post('/register', async (req, res) => {
     }
 
     const normalizedEmail = normalizeEmail(email);
+
+    const domainCheck = await verifyEmailDomain(normalizedEmail);
+    if (!domainCheck.valid) {
+      return res.status(400).json({ error: domainCheck.reason });
+    }
 
     // Check if user already exists (case-insensitive)
     const existingUser = await findUserByEmail(normalizedEmail);
@@ -116,7 +134,7 @@ router.post('/register', async (req, res) => {
  * @desc    Authenticate user & return JWT token
  * @access  Public
  */
-router.post('/login', async (req, res) => {
+router.post('/login', authRateLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
 
@@ -154,7 +172,7 @@ router.post('/login', async (req, res) => {
  * @desc    Issue a 6-digit one-time login code and send via Google/Gmail SMTP (or active provider)
  * @access  Public
  */
-router.post('/otp/request', async (req, res) => {
+router.post('/otp/request', otpRateLimiter, async (req, res) => {
   try {
     const normalizedEmail = normalizeEmail(req.body?.email);
     if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
@@ -163,7 +181,9 @@ router.post('/otp/request', async (req, res) => {
 
     const provider = getEmailProvider();
     const hasMailProvider = provider !== 'in_app';
-    if (!hasMailProvider && process.env.REQUIRE_EMAIL_RESET_DELIVERY === 'true') {
+    const allowInAppFallback =
+      process.env.NODE_ENV === 'test' && process.env.REQUIRE_EMAIL_RESET_DELIVERY !== 'true';
+    if (!hasMailProvider && !allowInAppFallback) {
       return res.status(503).json({
         error: 'Email OTP service is not configured on this server',
       });
@@ -219,7 +239,7 @@ router.post('/otp/request', async (req, res) => {
  * @desc    Verify 6-digit email OTP and issue JWT token
  * @access  Public
  */
-router.post('/otp/verify', async (req, res) => {
+router.post('/otp/verify', authRateLimiter, async (req, res) => {
   try {
     const normalizedEmail = normalizeEmail(req.body?.email);
     const submittedOtp = typeof req.body?.otp === 'string'
@@ -276,7 +296,7 @@ router.post('/otp/verify', async (req, res) => {
  * @desc    Issue a time-limited password reset code for an account
  * @access  Public
  */
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', otpRateLimiter, async (req, res) => {
   try {
     const normalizedEmail = normalizeEmail(req.body?.email);
     if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
@@ -343,7 +363,7 @@ router.post('/forgot-password', async (req, res) => {
  * @desc    Verify reset code, update password, and issue a fresh JWT
  * @access  Public
  */
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', authRateLimiter, async (req, res) => {
   try {
     const normalizedEmail = normalizeEmail(req.body?.email);
     const submittedToken = typeof req.body?.token === 'string'

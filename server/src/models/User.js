@@ -128,9 +128,11 @@ userSchema.methods.verifyLoginOtp = function (candidateOtp) {
   return crypto.timingSafeEqual(candidateDigest, storedDigest);
 };
 
+const { getJwtSecret } = require('../utils/jwtConfig');
+
 // Generate JWT token
 userSchema.methods.generateAuthToken = function () {
-  const secret = process.env.JWT_SECRET || 'forgeai_jwt_secret_dev_key_fallback';
+  const secret = getJwtSecret();
   const expiresIn = process.env.JWT_EXPIRES_IN || '7d';
 
   return jwt.sign(
