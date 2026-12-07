@@ -3,11 +3,12 @@ const User = require('../models/User');
 const { authenticateJWT } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimit');
 const { verifyEmailDomain } = require('../utils/emailValidator');
+const emailService = require('../services/emailService');
 const {
   getEmailProvider,
   sendPasswordResetEmail,
   sendLoginOtpEmail,
-} = require('../services/emailService');
+} = emailService;
 
 const router = express.Router();
 
@@ -76,7 +77,7 @@ router.get('/email-status', (req, res) => {
  */
 router.post('/register', authRateLimiter, async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
     // Input validation
     if (!name || typeof name !== 'string' || !name.trim()) {
@@ -112,6 +113,13 @@ router.post('/register', authRateLimiter, async (req, res) => {
 
     const token = user.generateAuthToken();
 
+    // Non-blocking Welcome email on account signup
+    emailService
+      .sendWelcomeEmail({ email: user.email, name: user.name })
+      .catch((emailErr) => {
+        console.warn('[Auth] Failed to send signup welcome email:', emailErr.message);
+      });
+
     return res.status(201).json({
       message: 'Account registered successfully',
       token,
@@ -136,7 +144,7 @@ router.post('/register', authRateLimiter, async (req, res) => {
  */
 router.post('/login', authRateLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
     if (!email || typeof email !== 'string' || !password || typeof password !== 'string') {
       return res.status(400).json({ error: 'Email and password are required' });
@@ -156,6 +164,18 @@ router.post('/login', authRateLimiter, async (req, res) => {
     }
 
     const token = user.generateAuthToken();
+
+    // Non-blocking Sign-in notification email
+    emailService
+      .sendSignInNotificationEmail({
+        email: user.email,
+        name: user.name,
+        method: 'Password',
+        ip: req.ip || '',
+      })
+      .catch((emailErr) => {
+        console.warn('[Auth] Failed to send sign-in notification email:', emailErr.message);
+      });
 
     return res.status(200).json({
       message: 'Authentication successful',
@@ -280,6 +300,18 @@ router.post('/otp/verify', authRateLimiter, async (req, res) => {
     await user.save({ validateBeforeSave: false });
 
     const token = user.generateAuthToken();
+
+    // Non-blocking Sign-in notification email
+    emailService
+      .sendSignInNotificationEmail({
+        email: user.email,
+        name: user.name,
+        method: 'One-Time Email Code',
+        ip: req.ip || '',
+      })
+      .catch((emailErr) => {
+        console.warn('[Auth] Failed to send OTP sign-in notification email:', emailErr.message);
+      });
 
     return res.status(200).json({
       message: 'OTP login successful',

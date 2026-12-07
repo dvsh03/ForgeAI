@@ -191,10 +191,111 @@ async function sendLoginOtpEmail({ email, name, otp, expiresMinutes }) {
   });
 }
 
+function buildNotificationHtmlTemplate({
+  heading,
+  greeting,
+  paragraphs = [],
+  bullets = [],
+  ctaLabel = '',
+  ctaUrl = '',
+  footerNote = '',
+}) {
+  const safeCtaUrl = /^https?:\/\//i.test(String(ctaUrl || '').trim()) ? ctaUrl.trim() : '';
+  const paragraphsHtml = paragraphs
+    .map(
+      (p) =>
+        `<p style="margin: 0 0 14px; color: #d4d4d8; font-size: 14px; line-height: 1.55;">${escapeHtml(p)}</p>`
+    )
+    .join('\n');
+  const bulletsHtml =
+    bullets.length > 0
+      ? `<ul style="margin: 0 0 18px; padding-left: 18px; color: #e4e4e7; font-size: 13px; line-height: 1.65;">
+          ${bullets.map((b) => `<li style="margin-bottom: 6px;">${escapeHtml(b)}</li>`).join('\n')}
+        </ul>`
+      : '';
+  const ctaHtml =
+    safeCtaUrl && ctaLabel
+      ? `<div style="margin: 22px 0;">
+          <a href="${escapeHtml(safeCtaUrl)}" style="display: inline-block; background: #7c3aed; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 600; padding: 10px 18px; border-radius: 8px;">${escapeHtml(ctaLabel)}</a>
+        </div>`
+      : '';
+
+  return `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #09090b; color: #f4f4f5; padding: 32px; border-radius: 12px; max-width: 540px; margin: 0 auto; border: 1px solid #27272a;">
+      <h2 style="margin: 0 0 14px; color: #a78bfa; font-size: 20px;">${escapeHtml(heading)}</h2>
+      <p style="margin: 0 0 16px; color: #f4f4f5; font-size: 14px; font-weight: 600; line-height: 1.5;">${escapeHtml(greeting)}</p>
+      ${paragraphsHtml}
+      ${bulletsHtml}
+      ${ctaHtml}
+      <p style="margin: 16px 0 0; color: #71717a; font-size: 12px; line-height: 1.5;">${escapeHtml(footerNote)}</p>
+    </div>
+  `.trim();
+}
+
+async function sendWelcomeEmail({ email, name }) {
+  const safeName = name || 'there';
+  const appUrl = process.env.CLIENT_URL || 'https://forge-ai-five-lac.vercel.app';
+  const bullets = [
+    'Create your private, isolated company workspace.',
+    'Add your Gemini, Claude, or Groq API keys inside Settings -> Encrypted Secrets Vault.',
+    'Hire AI agents, set microcent monthly budgets, and run tasks autonomously on the Kanban board.',
+  ];
+
+  return sendEmail({
+    to: email,
+    subject: 'Welcome to ForgeAI Control Plane!',
+    text: `Hi ${safeName},\n\nWelcome to ForgeAI! Your account is ready.\n\nHere is how to launch your autonomous AI workforce:\n- ${bullets.join('\n- ')}\n\nOpen ForgeAI: ${appUrl}\n\nNeed help? Visit your workspace Settings anytime.`,
+    html: buildNotificationHtmlTemplate({
+      heading: 'Welcome to ForgeAI',
+      greeting: `Hi ${safeName},`,
+      paragraphs: [
+        'Welcome aboard! Your ForgeAI Control Plane account has been created and is ready to orchestrate your AI agents securely.',
+        'Here is how to get started in under 2 minutes:',
+      ],
+      bullets,
+      ctaLabel: 'Open ForgeAI Dashboard',
+      ctaUrl: appUrl,
+      footerNote: 'You received this email because you signed up for a ForgeAI Control Plane account.',
+    }),
+    webhookPayload: { type: 'welcome_signup', name: safeName, appUrl },
+  });
+}
+
+async function sendSignInNotificationEmail({ email, name, method = 'Password', ip = '' }) {
+  const safeName = name || 'there';
+  const appUrl = process.env.CLIENT_URL || 'https://forge-ai-five-lac.vercel.app';
+  const signedInAt = new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+  const bullets = [
+    `Sign-in method: ${method}`,
+    `Time: ${signedInAt}`,
+    ...(ip ? [`Source IP: ${ip}`] : []),
+  ];
+
+  return sendEmail({
+    to: email,
+    subject: 'Welcome back to ForgeAI — Sign-In Confirmation',
+    text: `Welcome back, ${safeName}!\n\nYou just signed in to your ForgeAI Control Plane account.\n\nSign-in details:\n- ${bullets.join('\n- ')}\n\nIf this was you, no action is needed. If you do not recognize this sign-in, please reset your password immediately.`,
+    html: buildNotificationHtmlTemplate({
+      heading: 'Welcome Back to ForgeAI',
+      greeting: `Welcome back, ${safeName}!`,
+      paragraphs: [
+        'You have successfully signed in to your ForgeAI Control Plane workspace.',
+      ],
+      bullets,
+      ctaLabel: 'Go to Workspace',
+      ctaUrl: appUrl,
+      footerNote: 'If this was not you, please reset your password immediately from the sign-in screen.',
+    }),
+    webhookPayload: { type: 'signin_notification', name: safeName, method, signedInAt, ip },
+  });
+}
+
 module.exports = {
   getEmailProvider,
   sendEmail,
   sendPasswordResetEmail,
   sendLoginOtpEmail,
+  sendWelcomeEmail,
+  sendSignInNotificationEmail,
 };
 

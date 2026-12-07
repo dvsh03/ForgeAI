@@ -353,4 +353,38 @@ describe('Backend Bugfix Regression Suite', () => {
     expect(diamond.valid).toBe(true);
     expect(diamond.ids).toHaveLength(2);
   });
+
+  test('auth register and login send Welcome and Welcome Back notification emails non-blockingly', async () => {
+    const emailService = require('../../src/services/emailService');
+    const welcomeSpy = jest.spyOn(emailService, 'sendWelcomeEmail').mockResolvedValue({ delivery: 'in_app', provider: 'in_app' });
+    const signInSpy = jest.spyOn(emailService, 'sendSignInNotificationEmail').mockResolvedValue({ delivery: 'in_app', provider: 'in_app' });
+
+    const testEmail = `welcome-${Date.now()}@gmail.com`;
+    const regRes = await request(app).post('/api/auth/register').send({
+      name: 'Welcome Tester',
+      email: testEmail,
+      password: 'Password123!',
+    });
+    expect(regRes.status).toBe(201);
+    expect(welcomeSpy).toHaveBeenCalledWith({
+      email: testEmail,
+      name: 'Welcome Tester',
+    });
+
+    const loginRes = await request(app).post('/api/auth/login').send({
+      email: testEmail,
+      password: 'Password123!',
+    });
+    expect(loginRes.status).toBe(200);
+    expect(signInSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: testEmail,
+        name: 'Welcome Tester',
+        method: 'Password',
+      })
+    );
+
+    welcomeSpy.mockRestore();
+    signInSpy.mockRestore();
+  });
 });
