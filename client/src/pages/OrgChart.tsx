@@ -15,6 +15,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
   const [selected, setSelected] = useState<Agent | null>(null);
   const [loading, setLoading] = useState(true);
   const [hireOpen, setHireOpen] = useState(false);
+  const [hireManualMode, setHireManualMode] = useState(false);
   const [hiring, setHiring] = useState(false);
   const [hireError, setHireError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -89,6 +90,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
         void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
       }
       setHireOpen(false);
+      setHireManualMode(false);
       setHireForm({
         name: '',
         title: '',
@@ -232,83 +234,89 @@ export default function OrgChart({ companyId }: { companyId: string }) {
                   {agents.map((agent) => <option key={agent._id} value={agent._id}>{agent.name}</option>)}
                 </select>
               </label>
-            </div>
-            <VaultKeySelector
-              companyId={companyId}
-              value={hireForm.secretKeyName}
-              refreshTrigger={hireOpen}
-              onSelect={(sel) =>
-                setHireForm((prev) => ({
-                  ...prev,
-                  secretKeyName: sel.secretKeyName,
-                  ...(sel.adapterType ? { adapterType: sel.adapterType } : {}),
-                  ...(sel.baseUrl !== undefined ? { baseUrl: sel.baseUrl } : {}),
-                }))
-              }
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs text-zinc-400">AI adapter
-                <select value={hireForm.adapterType} onChange={(event) => {
-                  const adapterType = event.target.value as AgentAdapterType;
-                  if (adapterType === 'gemini_llm') {
-                    setHireForm({ ...hireForm, adapterType, model: 'gemini-3.5-flash-lite', baseUrl: '', secretKeyName: 'GEMINI_API_KEY' });
-                  } else if (adapterType === 'openai_compatible') {
-                    setHireForm({ ...hireForm, adapterType, model: 'meta-llama/llama-3.3-70b-instruct:free', baseUrl: 'https://openrouter.ai/api/v1', secretKeyName: 'OPENROUTER_API_KEY' });
-                  } else if (adapterType === 'anthropic_llm') {
-                    setHireForm({ ...hireForm, adapterType, model: 'claude-3-5-sonnet-latest', baseUrl: '', secretKeyName: 'ANTHROPIC_API_KEY' });
-                  } else {
-                    setHireForm({ ...hireForm, adapterType, model: 'llama-3.3-70b-versatile', baseUrl: '', secretKeyName: '' });
-                  }
-                }} className="dialog-input">
-                  <option value="groq_llm">Groq</option>
-                  <option value="gemini_llm">Gemini</option>
-                  <option value="openai_compatible">Universal (OpenRouter / OpenAI / DeepSeek / Ollama)</option>
-                  <option value="anthropic_llm">Anthropic Claude</option>
-                  <option value="http_webhook">HTTP Webhook</option>
-                </select>
-              </label>
+              <VaultKeySelector
+                companyId={companyId}
+                label="AI adapter"
+                value={hireForm.secretKeyName}
+                isManualMode={hireManualMode}
+                autoSelectFirstIfEmpty
+                refreshTrigger={hireOpen}
+                onSelect={(sel) => {
+                  setHireManualMode(Boolean(sel.isManualMode));
+                  setHireForm((prev) => ({
+                    ...prev,
+                    secretKeyName: sel.secretKeyName,
+                    ...(sel.adapterType ? { adapterType: sel.adapterType } : {}),
+                    ...(sel.baseUrl !== undefined ? { baseUrl: sel.baseUrl } : {}),
+                  }));
+                }}
+              />
               <label className="text-xs text-zinc-400">Monthly budget (cents)
                 <input type="number" min="0" required value={hireForm.budgetMonthlyCents} onChange={(event) => setHireForm({ ...hireForm, budgetMonthlyCents: Number(event.target.value) })} className="dialog-input" />
               </label>
             </div>
-            {hireForm.adapterType === 'openai_compatible' && (
-              <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { label: 'OpenRouter Free', baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct:free', key: 'OPENROUTER_API_KEY' },
-                    { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: 'OPENAI_API_KEY' },
-                    { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: 'DEEPSEEK_API_KEY' },
-                    { label: 'Ollama Local', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', key: '' },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => setHireForm({ ...hireForm, baseUrl: preset.baseUrl, model: preset.model, secretKeyName: preset.key })}
-                      className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[10px] text-zinc-300 hover:border-violet-500"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <label className="text-[11px] text-zinc-400">Base URL
-                    <input value={hireForm.baseUrl} onChange={(e) => setHireForm({ ...hireForm, baseUrl: e.target.value })} placeholder="https://openrouter.ai/api/v1" className="dialog-input font-mono text-xs" />
+            {hireManualMode && (
+              <>
+                <label className="block text-xs text-zinc-400">Advanced Provider Type
+                  <select value={hireForm.adapterType} onChange={(event) => {
+                    const adapterType = event.target.value as AgentAdapterType;
+                    if (adapterType === 'gemini_llm') {
+                      setHireForm({ ...hireForm, adapterType, model: 'gemini-3.5-flash-lite', baseUrl: '', secretKeyName: 'GEMINI_API_KEY' });
+                    } else if (adapterType === 'openai_compatible') {
+                      setHireForm({ ...hireForm, adapterType, model: 'meta-llama/llama-3.3-70b-instruct:free', baseUrl: 'https://openrouter.ai/api/v1', secretKeyName: 'OPENROUTER_API_KEY' });
+                    } else if (adapterType === 'anthropic_llm') {
+                      setHireForm({ ...hireForm, adapterType, model: 'claude-3-5-sonnet-latest', baseUrl: '', secretKeyName: 'ANTHROPIC_API_KEY' });
+                    } else {
+                      setHireForm({ ...hireForm, adapterType, model: 'llama-3.3-70b-versatile', baseUrl: '', secretKeyName: '' });
+                    }
+                  }} className="dialog-input">
+                    <option value="groq_llm">Groq</option>
+                    <option value="gemini_llm">Gemini</option>
+                    <option value="openai_compatible">Universal (OpenRouter / OpenAI / DeepSeek / Ollama)</option>
+                    <option value="anthropic_llm">Anthropic Claude</option>
+                    <option value="http_webhook">HTTP Webhook</option>
+                  </select>
+                </label>
+                {hireForm.adapterType === 'openai_compatible' && (
+                  <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { label: 'OpenRouter Free', baseUrl: 'https://openrouter.ai/api/v1', model: 'meta-llama/llama-3.3-70b-instruct:free', key: 'OPENROUTER_API_KEY' },
+                        { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', key: 'OPENAI_API_KEY' },
+                        { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', key: 'DEEPSEEK_API_KEY' },
+                        { label: 'Ollama Local', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', key: '' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setHireForm({ ...hireForm, baseUrl: preset.baseUrl, model: preset.model, secretKeyName: preset.key })}
+                          className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[10px] text-zinc-300 hover:border-violet-500"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="text-[11px] text-zinc-400">Base URL
+                        <input value={hireForm.baseUrl} onChange={(e) => setHireForm({ ...hireForm, baseUrl: e.target.value })} placeholder="https://openrouter.ai/api/v1" className="dialog-input font-mono text-xs" />
+                      </label>
+                      <label className="text-[11px] text-zinc-400">Vault Key Name
+                        <input value={hireForm.secretKeyName} onChange={(e) => setHireForm({ ...hireForm, secretKeyName: e.target.value.toUpperCase() })} placeholder="OPENROUTER_API_KEY" className="dialog-input font-mono text-xs" />
+                      </label>
+                    </div>
+                  </div>
+                )}
+                {hireForm.adapterType === 'anthropic_llm' && (
+                  <label className="block text-xs text-zinc-400">Vault Secret Key Name
+                    <input value={hireForm.secretKeyName} onChange={(e) => setHireForm({ ...hireForm, secretKeyName: e.target.value.toUpperCase() })} placeholder="ANTHROPIC_API_KEY" className="dialog-input font-mono" />
                   </label>
-                  <label className="text-[11px] text-zinc-400">Vault Key Name
-                    <input value={hireForm.secretKeyName} onChange={(e) => setHireForm({ ...hireForm, secretKeyName: e.target.value.toUpperCase() })} placeholder="OPENROUTER_API_KEY" className="dialog-input font-mono text-xs" />
+                )}
+                {hireForm.adapterType === 'http_webhook' && (
+                  <label className="block text-xs text-zinc-400">Webhook URL
+                    <input type="url" value={hireForm.webhookUrl} onChange={(e) => setHireForm({ ...hireForm, webhookUrl: e.target.value })} placeholder="https://your-agent.example.com/run" className="dialog-input font-mono" />
                   </label>
-                </div>
-              </div>
-            )}
-            {hireForm.adapterType === 'anthropic_llm' && (
-              <label className="block text-xs text-zinc-400">Vault Secret Key Name
-                <input value={hireForm.secretKeyName} onChange={(e) => setHireForm({ ...hireForm, secretKeyName: e.target.value.toUpperCase() })} placeholder="ANTHROPIC_API_KEY" className="dialog-input font-mono" />
-              </label>
-            )}
-            {hireForm.adapterType === 'http_webhook' && (
-              <label className="block text-xs text-zinc-400">Webhook URL
-                <input type="url" value={hireForm.webhookUrl} onChange={(e) => setHireForm({ ...hireForm, webhookUrl: e.target.value })} placeholder="https://your-agent.example.com/run" className="dialog-input font-mono" />
-              </label>
+                )}
+              </>
             )}
             <ModelSelectorField
               companyId={companyId}

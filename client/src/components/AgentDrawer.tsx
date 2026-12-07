@@ -35,6 +35,9 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
   const [revealedToken, setRevealedToken] = useState('');
   const [saving, setSaving] = useState(false);
   const [adapterDirty, setAdapterDirty] = useState(false);
+  const [manualAdapterOpen, setManualAdapterOpen] = useState(
+    agent.adapterType === 'http_webhook' || /localhost|127\.0\.0\.1/.test(agent.adapterConfig.baseUrl || ''),
+  );
   const [errorMessage, setErrorMessage] = useState('');
   const [revisions, setRevisions] = useState<Array<{ _id: string; changedKeys: string[]; createdAt: string }>>([]);
 
@@ -52,6 +55,9 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
     setSelectedToolIds(agent.customToolIds || []);
     setEnableBuiltinWebTools(agent.enableBuiltinWebTools !== false);
     setAdapterDirty(false);
+    setManualAdapterOpen(
+      agent.adapterType === 'http_webhook' || /localhost|127\.0\.0\.1/.test(agent.adapterConfig.baseUrl || ''),
+    );
     setRevealedToken('');
     setErrorMessage('');
   }, [agent]);
@@ -213,31 +219,57 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
             <VaultKeySelector
               companyId={agent.companyId}
               value={secretKeyName}
+              isManualMode={manualAdapterOpen}
               refreshTrigger={tab === 'budget'}
               onSelect={(sel) => {
                 setAdapterDirty(true);
+                setManualAdapterOpen(Boolean(sel.isManualMode));
                 setSecretKeyName(sel.secretKeyName);
                 if (sel.adapterType) setAdapterType(sel.adapterType);
                 if (sel.baseUrl !== undefined) setBaseUrl(sel.baseUrl);
               }}
               className="mt-1.5 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200"
             />
-            <label className="block text-xs text-zinc-400">AI Provider Adapter
-              <select
-                value={adapterType}
-                onChange={(e) => {
-                  setAdapterDirty(true);
-                  setAdapterType(e.target.value as AgentAdapterType);
-                }}
-                className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200"
-              >
-                <option value="groq_llm">Groq</option>
-                <option value="gemini_llm">Gemini</option>
-                <option value="openai_compatible">Universal (OpenRouter / OpenAI / DeepSeek / Ollama)</option>
-                <option value="anthropic_llm">Anthropic Claude</option>
-                <option value="http_webhook">HTTP Webhook</option>
-              </select>
-            </label>
+            {manualAdapterOpen && (
+              <>
+                <label className="block text-xs text-zinc-400">AI Provider Adapter (Advanced)
+                  <select
+                    value={adapterType}
+                    onChange={(e) => {
+                      setAdapterDirty(true);
+                      setAdapterType(e.target.value as AgentAdapterType);
+                    }}
+                    className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200"
+                  >
+                    <option value="groq_llm">Groq</option>
+                    <option value="gemini_llm">Gemini</option>
+                    <option value="openai_compatible">Universal (OpenRouter / OpenAI / DeepSeek / Ollama)</option>
+                    <option value="anthropic_llm">Anthropic Claude</option>
+                    <option value="http_webhook">HTTP Webhook</option>
+                  </select>
+                </label>
+                {adapterType === 'openai_compatible' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block text-xs text-zinc-400">Base URL
+                      <input value={baseUrl} onChange={(e) => { setAdapterDirty(true); setBaseUrl(e.target.value); }} placeholder="https://openrouter.ai/api/v1" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                    </label>
+                    <label className="block text-xs text-zinc-400">Vault Secret Key Name
+                      <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="OPENROUTER_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                    </label>
+                  </div>
+                )}
+                {adapterType === 'anthropic_llm' && (
+                  <label className="block text-xs text-zinc-400">Vault Secret Key Name
+                    <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="ANTHROPIC_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                  </label>
+                )}
+                {adapterType === 'http_webhook' && (
+                  <label className="block text-xs text-zinc-400">Webhook URL
+                    <input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://your-agent.example.com/run" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
+                  </label>
+                )}
+              </>
+            )}
             <ModelSelectorField
               companyId={agent.companyId}
               adapterType={adapterType}
@@ -248,26 +280,6 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
               autoFillOnAdapterChange={adapterDirty}
               className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-sm text-zinc-200"
             />
-            {adapterType === 'openai_compatible' && (
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block text-xs text-zinc-400">Base URL
-                  <input value={baseUrl} onChange={(e) => { setAdapterDirty(true); setBaseUrl(e.target.value); }} placeholder="https://openrouter.ai/api/v1" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
-                </label>
-                <label className="block text-xs text-zinc-400">Vault Secret Key Name
-                  <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="OPENROUTER_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
-                </label>
-              </div>
-            )}
-            {adapterType === 'anthropic_llm' && (
-              <label className="block text-xs text-zinc-400">Vault Secret Key Name
-                <input value={secretKeyName} onChange={(e) => { setAdapterDirty(true); setSecretKeyName(e.target.value.toUpperCase()); }} placeholder="ANTHROPIC_API_KEY" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
-              </label>
-            )}
-            {adapterType === 'http_webhook' && (
-              <label className="block text-xs text-zinc-400">Webhook URL
-                <input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://your-agent.example.com/run" className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200" />
-              </label>
-            )}
             <label className="block text-xs text-zinc-400">Monthly budget (USD cents)
               <input type="number" min="0" value={budget} onChange={(event) => setBudget(Number(event.target.value))} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-200" />
             </label>
