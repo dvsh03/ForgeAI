@@ -155,7 +155,7 @@ export default function Dashboard({ companyId }: { companyId: string }) {
 
   const handleRaiseBudgetAndResume = async () => {
     const stoppedAgent = agents.find((a) => a.status === 'budget_stopped');
-    const openIncident = incidents[0];
+    const openIncident = incidents.find((i) => i.status === 'open') || incidents[0];
     setResolvingBudget(true);
     try {
       if (openIncident) {

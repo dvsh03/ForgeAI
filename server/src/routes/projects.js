@@ -71,7 +71,7 @@ router.post('/companies/:cid/projects', requireCompanyMember, async (req, res) =
       status = 'planned',
       goalId = null,
       leadAgentId = null,
-    } = req.body;
+    } = req.body || {};
 
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 140) {
       return res.status(400).json({ error: 'Project name is required (max 140 characters)' });

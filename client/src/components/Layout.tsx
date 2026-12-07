@@ -151,13 +151,14 @@ export default function Layout({
     if (!newName.trim()) return;
     setCreating(true);
     try {
+      const parsedBudget = Number(newBudgetCents);
       const res = await apiPost<Company | { company: Company }>(
         '/api/companies',
         {
           name: newName.trim(),
           description: newDesc.trim(),
           issuePrefix: newPrefix.trim().toUpperCase(),
-          budgetMonthlyCents: Number(newBudgetCents) || 500,
+          budgetMonthlyCents: Number.isFinite(parsedBudget) && parsedBudget >= 0 ? parsedBudget : 500,
           requireHireApproval,
         },
       );

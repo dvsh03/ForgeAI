@@ -59,7 +59,7 @@ router.post('/companies/:cid/skills', requireCompanyMember, async (req, res) => 
       description = '',
       contentMarkdown,
       isEnabled = true,
-    } = req.body;
+    } = req.body || {};
 
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
       return res.status(400).json({ error: 'Skill name is required (max 120 characters)' });

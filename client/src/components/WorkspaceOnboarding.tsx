@@ -61,21 +61,31 @@ export default function WorkspaceOnboarding({
     setSubmittingMode(seedDemo ? 'demo' : 'blank');
 
     try {
+      const parsedBudget = Number(budgetMonthlyCents);
       const res = await apiPost<Company | { company: Company }>('/api/companies', {
         name: trimmedName,
         description: description.trim(),
         issuePrefix: normalizedPrefix,
-        budgetMonthlyCents: Number(budgetMonthlyCents) || 500,
+        budgetMonthlyCents: Number.isFinite(parsedBudget) && parsedBudget >= 0 ? parsedBudget : 500,
         requireHireApproval,
       });
       const created = 'company' in res ? res.company : res;
 
+      let seededOk = false;
       if (seedDemo) {
-        await apiPost(`/api/companies/${created._id}/seed-demo`);
-        toast.success(
-          `Workspace "${created.name}" created with Demo AI Team`,
-          'Loaded 4 isolated AI agents, 2 goals, and 3 starter tickets.',
-        );
+        try {
+          await apiPost(`/api/companies/${created._id}/seed-demo`);
+          seededOk = true;
+          toast.success(
+            `Workspace "${created.name}" created with Demo AI Team`,
+            'Loaded 4 isolated AI agents, 2 goals, and 3 starter tickets.',
+          );
+        } catch (seedErr) {
+          toast.warning(
+            `Workspace "${created.name}" created, but demo seeding failed`,
+            seedErr instanceof Error ? seedErr.message : 'You can load demo data later from Settings.',
+          );
+        }
       } else {
         toast.success(
           `Blank workspace "${created.name}" created`,
@@ -83,7 +93,7 @@ export default function WorkspaceOnboarding({
         );
       }
 
-      onWorkspaceCreated(created, seedDemo);
+      onWorkspaceCreated(created, seededOk);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create workspace.');
     } finally {

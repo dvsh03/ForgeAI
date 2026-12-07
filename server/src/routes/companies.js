@@ -82,6 +82,10 @@ router.post('/', async (req, res) => {
       });
     }
 
+    if (budgetMonthlyCents !== undefined && (!Number.isFinite(budgetMonthlyCents) || budgetMonthlyCents < 0)) {
+      return res.status(400).json({ error: 'Monthly budget must be a non-negative number of cents' });
+    }
+
     const company = new Company({
       name: name.trim(),
       description: typeof description === 'string' ? description.trim() : '',
@@ -611,8 +615,8 @@ router.patch('/:cid', requireCompanyMember, requireCompanyAdmin, async (req, res
       updates.description = description.trim();
     }
     if (budgetMonthlyCents !== undefined) {
-      if (typeof budgetMonthlyCents !== 'number' || budgetMonthlyCents < 0) {
-        return res.status(400).json({ error: 'Budget monthly cents must be a positive number' });
+      if (!Number.isFinite(budgetMonthlyCents) || budgetMonthlyCents < 0) {
+        return res.status(400).json({ error: 'Budget monthly cents must be a non-negative number' });
       }
       updates.budgetMonthlyCents = budgetMonthlyCents;
     }
@@ -1035,6 +1039,7 @@ router.get('/:cid/export', requireCompanyMember, async (req, res) => {
  * @access  Private
  */
 router.post('/import', async (req, res) => {
+  let createdCompanyId = null;
   try {
     const importData = req.body || {};
 
@@ -1051,12 +1056,14 @@ router.post('/import', async (req, res) => {
       ? sourceCompany.issuePrefix.trim().toUpperCase()
       : 'IMP';
 
+    const safeCompanyBaseName = sourceCompany.name.trim().slice(0, 89);
+
     // Create new Company for the importing user
     const newCompany = await Company.create({
-      name: `${sourceCompany.name.trim()} (Imported)`,
-      description: typeof sourceCompany.description === 'string' ? sourceCompany.description : '',
+      name: `${safeCompanyBaseName} (Imported)`,
+      description: typeof sourceCompany.description === 'string' ? sourceCompany.description.slice(0, 500) : '',
       issuePrefix: cleanPrefix,
-      budgetMonthlyCents: typeof sourceCompany.budgetMonthlyCents === 'number' && sourceCompany.budgetMonthlyCents >= 0
+      budgetMonthlyCents: Number.isFinite(sourceCompany.budgetMonthlyCents) && sourceCompany.budgetMonthlyCents >= 0
         ? sourceCompany.budgetMonthlyCents
         : 10000,
       requireHireApproval: Boolean(sourceCompany.requireHireApproval),
@@ -1065,6 +1072,7 @@ router.post('/import', async (req, res) => {
     });
 
     const companyId = newCompany._id;
+    createdCompanyId = companyId;
     const idMap = new Map();
 
     // 1. Import Agents & map old _id -> new _id
@@ -1072,16 +1080,16 @@ router.post('/import', async (req, res) => {
       if (!a || typeof a !== 'object' || typeof a.name !== 'string' || !a.name.trim()) continue;
       const created = await Agent.create({
         companyId,
-        name: a.name.trim(),
-        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim() : 'general',
-        avatar: typeof a.avatar === 'string' ? a.avatar : '',
+        name: a.name.trim().slice(0, 100),
+        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim().slice(0, 80) : 'general',
+        avatar: typeof a.avatar === 'string' ? a.avatar.slice(0, 500) : '',
         reportsTo: null, // will link in second pass
         adapter: ['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(a.adapter)
           ? a.adapter
           : 'groq_llm',
-        model: typeof a.model === 'string' && a.model.trim() ? a.model.trim() : 'llama-3.3-70b-versatile',
+        model: typeof a.model === 'string' && a.model.trim() ? a.model.trim().slice(0, 200) : 'llama-3.3-70b-versatile',
         instructionsMarkdown: typeof a.instructionsMarkdown === 'string' ? a.instructionsMarkdown : '',
-        budgetMonthlyCents: typeof a.budgetMonthlyCents === 'number' && a.budgetMonthlyCents >= 0 ? a.budgetMonthlyCents : 2500,
+        budgetMonthlyCents: Number.isFinite(a.budgetMonthlyCents) && a.budgetMonthlyCents >= 0 ? a.budgetMonthlyCents : 2500,
         status: 'idle',
       });
       if (a._id) idMap.set(String(a._id), created._id);
@@ -1107,8 +1115,8 @@ router.post('/import', async (req, res) => {
 
       const created = await Goal.create({
         companyId,
-        title: g.title.trim(),
-        description: typeof g.description === 'string' ? g.description : '',
+        title: g.title.trim().slice(0, 200),
+        description: typeof g.description === 'string' ? g.description.slice(0, 2000) : '',
         status: ['active', 'completed', 'archived'].includes(g.status) ? g.status : 'active',
         targetDate: targetDateVal,
         createdByUserId: req.user._id,
@@ -1116,11 +1124,16 @@ router.post('/import', async (req, res) => {
       if (g._id) idMap.set(String(g._id), created._id);
     }
 
-    // 3. Import Issues
+    // 3. Import Issues (deduplicating issueNumber so unique { companyId, issueKey } never collides)
+    const usedIssueNumbers = new Set();
     let maxIssueNumber = 0;
     for (const iss of issues) {
       if (!iss || typeof iss !== 'object' || typeof iss.title !== 'string' || !iss.title.trim()) continue;
-      const issueNum = Number.isInteger(iss.issueNumber) && iss.issueNumber > 0 ? iss.issueNumber : maxIssueNumber + 1;
+      let issueNum = Number.isInteger(iss.issueNumber) && iss.issueNumber > 0 ? iss.issueNumber : maxIssueNumber + 1;
+      while (usedIssueNumbers.has(issueNum)) {
+        issueNum += 1;
+      }
+      usedIssueNumbers.add(issueNum);
       if (issueNum > maxIssueNumber) maxIssueNumber = issueNum;
 
       const created = await Issue.create({
@@ -1128,7 +1141,7 @@ router.post('/import', async (req, res) => {
         goalId: iss.goalId && idMap.has(String(iss.goalId)) ? idMap.get(String(iss.goalId)) : null,
         issueNumber: issueNum,
         issueKey: `${newCompany.issuePrefix}-${issueNum}`,
-        title: iss.title.trim(),
+        title: iss.title.trim().slice(0, 250),
         description: typeof iss.description === 'string' ? iss.description : '',
         status: ['backlog', 'todo', 'in_progress', 'in_review', 'done'].includes(iss.status) ? iss.status : 'backlog',
         priority: ['low', 'medium', 'high', 'urgent'].includes(iss.priority) ? iss.priority : 'medium',
@@ -1174,8 +1187,17 @@ router.post('/import', async (req, res) => {
       },
     });
   } catch (err) {
+    if (createdCompanyId) {
+      await Promise.allSettled([
+        Company.findByIdAndDelete(createdCompanyId),
+        Agent.deleteMany({ companyId: createdCompanyId }),
+        Goal.deleteMany({ companyId: createdCompanyId }),
+        Issue.deleteMany({ companyId: createdCompanyId }),
+      ]);
+    }
     console.error('[Import Error]:', err);
-    return res.status(500).json({ error: 'Failed to import company data', details: err.message });
+    const status = err.name === 'ValidationError' ? 400 : 500;
+    return res.status(status).json({ error: 'Failed to import company data', details: err.message });
   }
 });
 
@@ -1203,7 +1225,10 @@ router.get('/:cid/audit', requireCompanyMember, async (req, res) => {
  */
 router.get('/:cid/audit/export', requireCompanyMember, async (req, res) => {
   try {
-    const logs = await ActivityLog.find({ companyId: req.company._id }).sort({ createdAt: -1 });
+    const logs = await ActivityLog.find({ companyId: req.company._id })
+      .sort({ createdAt: -1 })
+      .limit(10000)
+      .lean();
 
     const csvData = generateAuditCSV(logs);
 

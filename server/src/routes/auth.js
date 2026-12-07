@@ -282,12 +282,17 @@ router.post('/otp/verify', authRateLimiter, async (req, res) => {
 
     if (!user || !user.verifyLoginOtp(submittedOtp)) {
       if (user && user.loginOtpHash) {
-        user.loginOtpAttempts = (user.loginOtpAttempts || 0) + 1;
-        if (user.loginOtpAttempts >= 5) {
-          user.loginOtpHash = undefined;
-          user.loginOtpExpiresAt = undefined;
+        const incremented = await User.findOneAndUpdate(
+          { _id: user._id, loginOtpHash: { $exists: true, $ne: null } },
+          { $inc: { loginOtpAttempts: 1 } },
+          { new: true }
+        ).select('+loginOtpAttempts');
+        if (incremented && (incremented.loginOtpAttempts || 0) >= 5) {
+          await User.updateOne(
+            { _id: user._id },
+            { $unset: { loginOtpHash: 1, loginOtpExpiresAt: 1 } }
+          );
         }
-        await user.save({ validateBeforeSave: false });
       }
       return res.status(401).json({
         error: 'Invalid or expired one-time code. Please request a new code.',
@@ -426,12 +431,17 @@ router.post('/reset-password', authRateLimiter, async (req, res) => {
 
     if (!user || !user.verifyPasswordResetToken(submittedToken)) {
       if (user && user.resetPasswordTokenHash) {
-        user.resetPasswordAttempts = (user.resetPasswordAttempts || 0) + 1;
-        if (user.resetPasswordAttempts >= 5) {
-          user.resetPasswordTokenHash = undefined;
-          user.resetPasswordExpiresAt = undefined;
+        const incremented = await User.findOneAndUpdate(
+          { _id: user._id, resetPasswordTokenHash: { $exists: true, $ne: null } },
+          { $inc: { resetPasswordAttempts: 1 } },
+          { new: true }
+        ).select('+resetPasswordAttempts');
+        if (incremented && (incremented.resetPasswordAttempts || 0) >= 5) {
+          await User.updateOne(
+            { _id: user._id },
+            { $unset: { resetPasswordTokenHash: 1, resetPasswordExpiresAt: 1 } }
+          );
         }
-        await user.save({ validateBeforeSave: false });
       }
       return res.status(400).json({
         error: 'Invalid or expired reset code. Please request a new one.',

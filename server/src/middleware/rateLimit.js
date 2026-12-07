@@ -27,7 +27,8 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, maxRequests = 20, messag
     }
 
     const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = `${clientIp}:${req.baseUrl || ''}${req.path || ''}`;
+    const normalizedPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase().replace(/\/+$/, '') || '/';
+    const key = `${clientIp}:${normalizedPath}`;
     const now = Date.now();
     const recent = (buckets.get(key) || []).filter((ts) => now - ts < windowMs);
 

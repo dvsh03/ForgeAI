@@ -79,7 +79,7 @@ router.post('/companies/:cid/routines', requireCompanyMember, async (req, res) =
       enabled = true,
       projectId = null,
       goalId = null,
-    } = req.body;
+    } = req.body || {};
 
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 140) {
       return res.status(400).json({ error: 'Routine name is required (max 140 characters)' });

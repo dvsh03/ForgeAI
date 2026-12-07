@@ -110,14 +110,19 @@ async function callWithKeyPool({ keys, invokeFn, onLog, allowEmptyKey = false })
  * Infers which Vault/Env secret key name to use for an OpenAI-compatible provider URL.
  */
 function inferSecretKeyName(baseUrl = '') {
-  const lower = String(baseUrl).toLowerCase();
-  if (lower.includes('openrouter.ai')) return 'OPENROUTER_API_KEY';
-  if (lower.includes('deepseek.com')) return 'DEEPSEEK_API_KEY';
-  if (lower.includes('mistral.ai')) return 'MISTRAL_API_KEY';
-  if (lower.includes('together.xyz')) return 'TOGETHER_API_KEY';
-  if (lower.includes('groq.com')) return 'GROQ_API_KEY';
-  if (lower.includes('api.x.ai')) return 'XAI_API_KEY';
-  if (lower.includes('models.inference.ai.azure.com') || lower.includes('github')) return 'GITHUB_TOKEN';
+  let host = '';
+  try {
+    host = new URL(String(baseUrl || '').trim()).hostname.toLowerCase();
+  } catch {
+    host = String(baseUrl || '').toLowerCase();
+  }
+  if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) return 'OPENROUTER_API_KEY';
+  if (host === 'api.deepseek.com' || host.endsWith('.deepseek.com')) return 'DEEPSEEK_API_KEY';
+  if (host === 'api.mistral.ai' || host.endsWith('.mistral.ai')) return 'MISTRAL_API_KEY';
+  if (host === 'api.together.xyz' || host.endsWith('.together.xyz')) return 'TOGETHER_API_KEY';
+  if (host === 'api.groq.com' || host.endsWith('.groq.com')) return 'GROQ_API_KEY';
+  if (host === 'api.x.ai' || host.endsWith('.x.ai')) return 'XAI_API_KEY';
+  if (host === 'models.inference.ai.azure.com' || host === 'models.github.ai') return 'GITHUB_TOKEN';
   return 'OPENAI_API_KEY';
 }
 
@@ -172,7 +177,7 @@ async function executeAdapter({ agent, messages, tools = AGENT_TOOLS, onLog = ()
   if (adapterType === 'http_webhook') {
     const safeWebhookUrl = await validateExternalUrl(webhookUrl);
     onLog('SYSTEM', `Dispatching context to external webhook: ${safeWebhookUrl}`);
-    const secret = await getDecryptedSecret(companyId, 'WEBHOOK_SECRET');
+    const secret = await getDecryptedSecret(companyId, configuredSecretKey || 'WEBHOOK_SECRET');
     const result = await callWebhook({
       webhookUrl: safeWebhookUrl,
       secretKey: secret,

@@ -57,7 +57,7 @@ router.get('/models', requireCompanyWrite, async (req, res) => {
  */
 router.post('/', requireCompanyAdmin, async (req, res) => {
   try {
-    const { key, value, verifyBeforeSave = false, autoNumber = false } = req.body;
+    const { key, value, verifyBeforeSave = false, autoNumber = false } = req.body || {};
 
     if (!key || typeof key !== 'string' || !key.trim()) {
       return res.status(400).json({ error: 'Secret key name is required (e.g. GROQ_API_KEY)' });
