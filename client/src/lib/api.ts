@@ -311,12 +311,23 @@ function seedDemoMockStore(companyId: string) {
 
 // ── Generic API Fetch with Cold-Start Watch & Mock Fallback ─
 
+function clearSessionAndNotify() {
+  if (localStorage.getItem('token')) {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    localStorage.removeItem('activeCompanyId');
+    window.dispatchEvent(new Event('auth:logout'));
+  }
+}
+
 async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  const hadToken = Boolean(getToken());
   let response: Response | undefined;
   let coldStartTriggered = false;
+  let fetchError: unknown = null;
 
   const coldStartTimer = window.setTimeout(() => {
     coldStartTriggered = true;
@@ -330,8 +341,9 @@ async function apiFetch<T>(
       ...init,
       headers: authHeaders((init.headers as Record<string, string>) ?? {}),
     });
-  } catch {
-    // Backend offline / connecting to free tier cold start -> fall through to mock store.
+  } catch (err) {
+    fetchError = err;
+    // Backend offline / connecting to free tier cold start
   } finally {
     window.clearTimeout(coldStartTimer);
     if (coldStartTriggered && response?.ok) {
@@ -346,20 +358,26 @@ async function apiFetch<T>(
   }
   if (
     response &&
-    !(!getToken() && (response.status === 401 || response.status === 404))
+    (hadToken || !(response.status === 401 || response.status === 404))
   ) {
     const errorBody = await response.json().catch(() => ({}));
-    if (response.status === 401 && getToken()) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      localStorage.removeItem('activeCompanyId');
-      window.dispatchEvent(new Event('auth:logout'));
+    if (response.status === 401) {
+      clearSessionAndNotify();
     }
     throw new ApiError(
       response.status,
       typeof errorBody.error === 'string'
         ? errorBody.error
         : `Request failed with status ${response.status}`,
+    );
+  }
+
+  if (hadToken) {
+    throw new ApiError(
+      0,
+      fetchError instanceof Error
+        ? fetchError.message
+        : 'Unable to reach ForgeAI backend server. Please retry.',
     );
   }
 
@@ -880,6 +898,9 @@ export async function apiDownload(
     headers: authHeaders(),
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      clearSessionAndNotify();
+    }
     throw new ApiError(
       response.status,
       `Download failed with status ${response.status}`,

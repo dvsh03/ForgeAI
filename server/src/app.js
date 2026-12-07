@@ -20,6 +20,7 @@ const customToolRoutes = require('./routes/customTools');
 const { auditLogMiddleware } = require('./middleware/auditLog');
 
 const app = express();
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 1));
 
 // Security HTTP headers
 app.use(helmet());
@@ -38,7 +39,9 @@ app.use(
       if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV !== 'production') {
         callback(null, true);
       } else {
-        callback(new Error('Blocked by CORS policy'));
+        const corsErr = new Error('Blocked by CORS policy');
+        corsErr.statusCode = 403;
+        callback(corsErr);
       }
     },
     credentials: true,

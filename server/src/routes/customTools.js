@@ -5,7 +5,7 @@ const Agent = require('../models/Agent');
 const { AGENT_TOOLS } = require('../adapters/toolsSchema');
 const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
-const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { validateExternalUrl, redactSecretsFromText } = require('../utils/ssrfGuard');
 const { discoverMcpTools, executeCustomTool } = require('../services/customToolExecutor');
 
 const router = express.Router();
@@ -56,7 +56,7 @@ router.post('/companies/:cid/tools', requireCompanyMember, async (req, res) => {
       authPrefix = 'Bearer ',
       secretKeyName = '',
       isEnabled = true,
-    } = req.body;
+    } = req.body || {};
 
     if (!name || typeof name !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]{1,63}$/.test(name.trim())) {
       return res.status(400).json({
@@ -91,7 +91,7 @@ router.post('/companies/:cid/tools', requireCompanyMember, async (req, res) => {
       httpMethod: ['GET', 'POST', 'PUT', 'PATCH'].includes(httpMethod) ? httpMethod : 'POST',
       mcpToolName: typeof mcpToolName === 'string' ? mcpToolName.trim() : '',
       parametersSchema:
-        parametersSchema && typeof parametersSchema === 'object'
+        parametersSchema && typeof parametersSchema === 'object' && !Array.isArray(parametersSchema)
           ? parametersSchema
           : { type: 'object', properties: {} },
       authHeaderName: typeof authHeaderName === 'string' ? authHeaderName.trim() : 'Authorization',
@@ -124,7 +124,7 @@ router.post('/companies/:cid/tools', requireCompanyMember, async (req, res) => {
 // POST /api/companies/:cid/tools/discover-mcp
 router.post('/companies/:cid/tools/discover-mcp', requireCompanyMember, async (req, res) => {
   try {
-    const { endpointUrl, authHeaderName = 'Authorization', authPrefix = 'Bearer ', secretKeyName = '' } = req.body;
+    const { endpointUrl, authHeaderName = 'Authorization', authPrefix = 'Bearer ', secretKeyName = '' } = req.body || {};
     const tools = await discoverMcpTools({
       endpointUrl,
       authHeaderName,
@@ -134,8 +134,9 @@ router.post('/companies/:cid/tools/discover-mcp', requireCompanyMember, async (r
     });
     return res.status(200).json({ tools });
   } catch (err) {
-    const status = /blocked|invalid|only http|required/i.test(err.message) ? 400 : 502;
-    return res.status(status).json({ error: err.message });
+    const safeMsg = redactSecretsFromText(err?.message || 'MCP discovery failed');
+    const status = /blocked|invalid|only http|required/i.test(safeMsg) ? 400 : 502;
+    return res.status(status).json({ error: safeMsg });
   }
 });
 
@@ -154,7 +155,7 @@ router.patch('/tools/:toolId', loadToolAndRequireMember, async (req, res) => {
       authPrefix,
       secretKeyName,
       isEnabled,
-    } = req.body;
+    } = req.body || {};
 
     if (displayName !== undefined) tool.displayName = String(displayName || '').trim();
     if (description !== undefined) {
@@ -172,7 +173,7 @@ router.patch('/tools/:toolId', loadToolAndRequireMember, async (req, res) => {
       tool.httpMethod = httpMethod;
     }
     if (mcpToolName !== undefined) tool.mcpToolName = String(mcpToolName || '').trim();
-    if (parametersSchema !== undefined && typeof parametersSchema === 'object') {
+    if (parametersSchema !== undefined && parametersSchema && typeof parametersSchema === 'object' && !Array.isArray(parametersSchema)) {
       tool.parametersSchema = parametersSchema;
     }
     if (authHeaderName !== undefined) tool.authHeaderName = String(authHeaderName || '').trim();
@@ -226,8 +227,9 @@ router.post('/tools/:toolId/test', loadToolAndRequireMember, async (req, res) =>
     });
     return res.status(200).json({ result, logs });
   } catch (err) {
-    const status = /blocked|invalid|vault secret/i.test(err.message) ? 400 : 502;
-    return res.status(status).json({ error: err.message });
+    const safeMsg = redactSecretsFromText(err?.message || 'Custom tool test failed');
+    const status = /blocked|invalid|vault secret/i.test(safeMsg) ? 400 : 502;
+    return res.status(status).json({ error: safeMsg });
   }
 });
 

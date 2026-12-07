@@ -201,10 +201,17 @@ router.patch('/projects/:projectId', loadProjectAndRequireMember, async (req, re
 
 router.delete('/projects/:projectId', loadProjectAndRequireMember, async (req, res) => {
   try {
-    await Issue.updateMany(
-      { companyId: req.project.companyId, projectId: req.project._id },
-      { $set: { projectId: null } }
-    );
+    const Routine = require('../models/Routine');
+    await Promise.all([
+      Issue.updateMany(
+        { companyId: req.project.companyId, projectId: req.project._id },
+        { $set: { projectId: null } }
+      ),
+      Routine.updateMany(
+        { companyId: req.project.companyId, projectId: req.project._id },
+        { $set: { projectId: null } }
+      ),
+    ]);
     await req.project.deleteOne();
     return res.status(200).json({ deleted: true, projectId: req.params.projectId });
   } catch (err) {

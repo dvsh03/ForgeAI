@@ -82,8 +82,12 @@ async function authenticateAgentKey(req, res, next) {
     }
 
     const agent = await Agent.findOne({ _id: keyDoc.agentId, companyId: keyDoc.companyId });
-    if (!agent || agent.status === 'terminated') {
-      return res.status(403).json({ error: 'Associated agent is missing or terminated' });
+    if (!agent || ['terminated', 'paused', 'budget_stopped'].includes(agent.status)) {
+      return res.status(403).json({ error: 'Associated agent is missing, paused, budget-stopped, or terminated' });
+    }
+
+    if (Array.isArray(keyDoc.scopes) && !keyDoc.scopes.includes('mcp')) {
+      return res.status(403).json({ error: 'Agent API key lacks mcp scope' });
     }
 
     keyDoc.lastUsedAt = new Date();
@@ -98,11 +102,32 @@ async function authenticateAgentKey(req, res, next) {
   }
 }
 
-async function runMcpTool({ name, args = {}, agent, companyId, ip }) {
+const VALID_MCP_STATUSES = new Set(['backlog', 'todo', 'in_progress', 'in_review', 'done']);
+const TOOL_REQUIRED_SCOPE = {
+  list_assigned_issues: 'issues:read',
+  checkout_issue: 'issues:write',
+  post_comment: 'comments:write',
+  attach_deliverable: 'issues:write',
+  submit_for_review: 'issues:write',
+};
+
+async function runMcpTool({ name, args = {}, agent, companyId, apiKey, ip }) {
+  const scopes = Array.isArray(apiKey?.scopes) ? apiKey.scopes : [];
+  const requiredScope = TOOL_REQUIRED_SCOPE[name];
+  if (requiredScope && !scopes.includes(requiredScope)) {
+    return { content: [{ type: 'text', text: `API key lacks required scope: ${requiredScope}` }], isError: true };
+  }
+  const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+
   switch (name) {
     case 'list_assigned_issues': {
       const query = { companyId, assigneeAgentId: agent._id };
-      if (args.status) query.status = args.status;
+      if (safeArgs.status !== undefined) {
+        if (typeof safeArgs.status !== 'string' || !VALID_MCP_STATUSES.has(safeArgs.status)) {
+          return { content: [{ type: 'text', text: 'Invalid status filter' }], isError: true };
+        }
+        query.status = safeArgs.status;
+      }
       const issues = await Issue.find(query)
         .select('_id issueKey title status priority blockedBy lockedByRunId updatedAt')
         .sort({ updatedAt: -1 })
@@ -112,13 +137,13 @@ async function runMcpTool({ name, args = {}, agent, companyId, ip }) {
     }
 
     case 'checkout_issue': {
-      if (!mongoose.Types.ObjectId.isValid(args.issueId)) {
+      if (!mongoose.Types.ObjectId.isValid(safeArgs.issueId)) {
         return { content: [{ type: 'text', text: 'Invalid issueId' }], isError: true };
       }
       const runId = new mongoose.Types.ObjectId();
       const result = await checkoutIssue({
         companyId,
-        issueId: args.issueId,
+        issueId: safeArgs.issueId,
         agentId: agent._id,
         runId,
       });
@@ -132,10 +157,10 @@ async function runMcpTool({ name, args = {}, agent, companyId, ip }) {
     }
 
     case 'post_comment': {
-      if (!mongoose.Types.ObjectId.isValid(args.issueId) || typeof args.body !== 'string' || !args.body.trim()) {
+      if (!mongoose.Types.ObjectId.isValid(safeArgs.issueId) || typeof safeArgs.body !== 'string' || !safeArgs.body.trim()) {
         return { content: [{ type: 'text', text: 'Valid issueId and non-empty body are required' }], isError: true };
       }
-      const issue = await Issue.findOne({ _id: args.issueId, companyId });
+      const issue = await Issue.findOne({ _id: safeArgs.issueId, companyId });
       if (!issue) {
         return { content: [{ type: 'text', text: 'Issue not found in workspace' }], isError: true };
       }
@@ -146,43 +171,65 @@ async function runMcpTool({ name, args = {}, agent, companyId, ip }) {
         authorId: agent._id.toString(),
         authorAgentId: agent._id,
         authorName: agent.name,
-        content: args.body.trim(),
-        body: args.body.trim(),
+        content: safeArgs.body.trim(),
+        body: safeArgs.body.trim(),
       });
       return { content: [{ type: 'text', text: JSON.stringify({ commentId: comment._id.toString() }) }], isError: false };
     }
 
     case 'attach_deliverable': {
-      if (!mongoose.Types.ObjectId.isValid(args.issueId) || !args.title || !args.contentOrUrl) {
-        return { content: [{ type: 'text', text: 'issueId, title, and contentOrUrl are required' }], isError: true };
+      if (
+        !mongoose.Types.ObjectId.isValid(safeArgs.issueId) ||
+        typeof safeArgs.title !== 'string' ||
+        !safeArgs.title.trim() ||
+        typeof safeArgs.contentOrUrl !== 'string' ||
+        !safeArgs.contentOrUrl.trim()
+      ) {
+        return { content: [{ type: 'text', text: 'issueId, title, and contentOrUrl strings are required' }], isError: true };
       }
-      const issue = await Issue.findOne({ _id: args.issueId, companyId });
+      const kind = ['url', 'markdown', 'file'].includes(safeArgs.kind) ? safeArgs.kind : 'url';
+      const contentOrUrl = safeArgs.contentOrUrl.trim();
+      if (kind === 'url') {
+        try {
+          const parsed = new URL(contentOrUrl);
+          if (!['http:', 'https:'].includes(parsed.protocol)) {
+            return { content: [{ type: 'text', text: 'URL deliverables must use http:// or https://' }], isError: true };
+          }
+        } catch {
+          return { content: [{ type: 'text', text: 'Invalid URL deliverable format' }], isError: true };
+        }
+      }
+      const issue = await Issue.findOne({ _id: safeArgs.issueId, companyId });
       if (!issue) {
         return { content: [{ type: 'text', text: 'Issue not found in workspace' }], isError: true };
       }
-      const kind = ['url', 'markdown', 'file'].includes(args.kind) ? args.kind : 'url';
       issue.deliverables.push({
         type: kind,
-        title: String(args.title).trim(),
-        contentOrUrl: String(args.contentOrUrl),
+        title: safeArgs.title.trim(),
+        contentOrUrl,
       });
       await issue.save();
       return { content: [{ type: 'text', text: JSON.stringify({ deliverablesCount: issue.deliverables.length }) }], isError: false };
     }
 
     case 'submit_for_review': {
-      if (!mongoose.Types.ObjectId.isValid(args.issueId)) {
+      if (!mongoose.Types.ObjectId.isValid(safeArgs.issueId)) {
         return { content: [{ type: 'text', text: 'Valid issueId is required' }], isError: true };
       }
       const issue = await Issue.findOneAndUpdate(
-        { _id: args.issueId, companyId },
+        {
+          _id: safeArgs.issueId,
+          companyId,
+          status: { $ne: 'done' },
+          $or: [{ assigneeAgentId: agent._id }, { assigneeAgentId: null }],
+        },
         { $set: { status: 'in_review', lockedByRunId: null, lockExpiresAt: null } },
         { new: true }
       );
       if (!issue) {
-        return { content: [{ type: 'text', text: 'Issue not found in workspace' }], isError: true };
+        return { content: [{ type: 'text', text: 'Issue not found, already done, or assigned to another agent' }], isError: true };
       }
-      if (typeof args.summary === 'string' && args.summary.trim()) {
+      if (typeof safeArgs.summary === 'string' && safeArgs.summary.trim()) {
         await IssueComment.create({
           companyId,
           issueId: issue._id,
@@ -190,8 +237,8 @@ async function runMcpTool({ name, args = {}, agent, companyId, ip }) {
           authorId: agent._id.toString(),
           authorAgentId: agent._id,
           authorName: agent.name,
-          content: `[Submitted for QA Review via MCP] ${args.summary.trim()}`,
-          body: `[Submitted for QA Review via MCP] ${args.summary.trim()}`,
+          content: `[Submitted for QA Review via MCP] ${safeArgs.summary.trim()}`,
+          body: `[Submitted for QA Review via MCP] ${safeArgs.summary.trim()}`,
         });
       }
       await recordActivity({
@@ -245,6 +292,7 @@ router.post('/', authenticateAgentKey, async (req, res) => {
         args: params?.arguments || {},
         agent: req.mcpAgent,
         companyId: req.mcpCompanyId,
+        apiKey: req.mcpApiKey,
         ip: req.ip || '',
       });
       return res.status(200).json({ jsonrpc, id, result: toolResult });

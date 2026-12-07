@@ -70,7 +70,22 @@ const auditLogMiddleware = (req, res, next) => {
       const { resource, entityType } = deriveResourceFromUrl(req.originalUrl, req.baseUrl);
       const action = `${req.method.toLowerCase()}_${resource}`;
 
-      const sanitizedBody = scrubSensitiveData(req.body);
+      const isSecretsRoute = /\/secrets(\/|$)/i.test(String(req.originalUrl || ''));
+      const sanitizedBody = isSecretsRoute
+        ? {
+            ...(req.body?.key ? { key: String(req.body.key).trim().toUpperCase() } : {}),
+            ...(req.body?.value !== undefined ? { value: '[REDACTED]' } : {}),
+          }
+        : scrubSensitiveData(req.body);
+
+      const rawEntityId =
+        req.params.id ||
+        req.params.agentId ||
+        req.params.projectId ||
+        req.params.routineId ||
+        req.params.skillId ||
+        (req.company?._id ? req.company._id.toString() : null) ||
+        (/^[a-f0-9]{24}$/i.test(String(req.params.cid || '')) ? req.params.cid : null);
 
       await ActivityLog.create({
         companyId,
@@ -79,14 +94,7 @@ const auditLogMiddleware = (req, res, next) => {
         actorName,
         action,
         entityType,
-        entityId:
-          req.params.id ||
-          req.params.agentId ||
-          req.params.projectId ||
-          req.params.routineId ||
-          req.params.skillId ||
-          req.params.cid ||
-          null,
+        entityId: /^[a-f0-9]{24}$/i.test(String(rawEntityId || '')) ? rawEntityId : null,
         details: {
           path: req.originalUrl,
           method: req.method,

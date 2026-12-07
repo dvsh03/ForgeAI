@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
-const { Issue, IssueComment, Agent, Goal, Project, WakeupQueue } = require('../models');
+const { Issue, IssueComment, Agent, Goal, Project, Routine, WakeupQueue } = require('../models');
 const { checkoutIssue } = require('../services/issueLockService');
 const {
   getUnfinishedBlockers,
@@ -47,9 +47,29 @@ router.get('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
 // ── POST /api/companies/:cid/issues ─────────────────────────
 router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => {
   try {
-    const { title, description, priority, status, assigneeAgentId, goalId, projectId, blockedBy, acceptanceCriteria } = req.body;
+    const { title, description, priority, status, assigneeAgentId, goalId, projectId, blockedBy, acceptanceCriteria } = req.body || {};
 
     const companyId = req.company._id;
+
+    let resolvedAssigneeId = null;
+    if (assigneeAgentId) {
+      if (!mongoose.Types.ObjectId.isValid(assigneeAgentId)) {
+        return res.status(400).json({ error: 'Invalid assignee agent ID format' });
+      }
+      const agent = await Agent.findOne({ _id: assigneeAgentId, companyId }).select('_id');
+      if (!agent) return res.status(400).json({ error: 'Assignee agent must belong to this company' });
+      resolvedAssigneeId = agent._id;
+    }
+
+    let resolvedGoalId = null;
+    if (goalId) {
+      if (!mongoose.Types.ObjectId.isValid(goalId)) {
+        return res.status(400).json({ error: 'Invalid goal ID format' });
+      }
+      const goalDoc = await Goal.findOne({ _id: goalId, companyId }).select('_id');
+      if (!goalDoc) return res.status(400).json({ error: 'Goal must belong to this company' });
+      resolvedGoalId = goalDoc._id;
+    }
 
     let resolvedProjectId = null;
     if (projectId) {
@@ -83,16 +103,22 @@ router.post('/companies/:cid/issues', requireCompanyMember, async (req, res) => 
       companyId,
       issueNumber: keyInfo.issueNumber,
       issueKey: keyInfo.issueKey,
-      title: title || 'Untitled Issue',
-      description: description || '',
-      priority: priority || 'medium',
-      status: status || 'todo',
-      assigneeAgentId: assigneeAgentId && mongoose.Types.ObjectId.isValid(assigneeAgentId) ? assigneeAgentId : null,
-      goalId: goalId && mongoose.Types.ObjectId.isValid(goalId) ? goalId : null,
+      title: typeof title === 'string' && title.trim() ? title.trim() : 'Untitled Issue',
+      description: typeof description === 'string' ? description : '',
+      priority: ['low', 'medium', 'high', 'urgent'].includes(priority) ? priority : 'medium',
+      status: ['backlog', 'todo', 'in_progress', 'in_review', 'done'].includes(status) ? status : 'todo',
+      assigneeAgentId: resolvedAssigneeId,
+      goalId: resolvedGoalId,
       projectId: resolvedProjectId,
       blockedBy: resolvedBlockedBy,
       acceptanceCriteria: Array.isArray(acceptanceCriteria)
-        ? acceptanceCriteria.map((c, i) => ({ id: `crit_${i + 1}`, text: c.text || c, completed: !!c.completed }))
+        ? acceptanceCriteria
+            .filter((c) => c !== null && c !== undefined)
+            .map((c, i) => ({
+              id: typeof c === 'object' && c.id ? String(c.id) : `crit_${i + 1}`,
+              text: String(typeof c === 'object' ? (c.text ?? '') : c),
+              completed: Boolean(typeof c === 'object' && c.completed),
+            }))
         : [],
     });
 
@@ -218,7 +244,15 @@ router.patch('/goals/:id', async (req, res) => {
         goal.status = status;
       }
       if (targetDate !== undefined) {
-        goal.targetDate = targetDate ? new Date(targetDate) : null;
+        if (!targetDate) {
+          goal.targetDate = null;
+        } else {
+          const parsedTargetDate = new Date(targetDate);
+          if (Number.isNaN(parsedTargetDate.getTime())) {
+            return res.status(400).json({ error: 'Invalid targetDate value' });
+          }
+          goal.targetDate = parsedTargetDate;
+        }
       }
       if (parentGoalId !== undefined) {
         if (!parentGoalId) {
@@ -255,6 +289,7 @@ router.delete('/goals/:id', async (req, res) => {
       await Promise.all([
         Issue.updateMany({ companyId: goal.companyId, goalId: goal._id }, { $set: { goalId: null } }),
         Project.updateMany({ companyId: goal.companyId, goalId: goal._id }, { $set: { goalId: null } }),
+        Routine.updateMany({ companyId: goal.companyId, goalId: goal._id }, { $set: { goalId: null } }),
         Goal.updateMany({ companyId: goal.companyId, parentGoalId: goal._id }, { $set: { parentGoalId: null } }),
       ]);
       await goal.deleteOne();
@@ -276,7 +311,60 @@ router.patch('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
     const { id } = req.params;
     const previousAssigneeId = req.issue.assigneeAgentId ? req.issue.assigneeAgentId.toString() : null;
     const previousStatus = req.issue.status;
-    const { companyId: _ignoreCompanyId, _id: _ignoreId, issueNumber: _ignoreNum, issueKey: _ignoreKey, ...safeUpdates } = req.body;
+    const body = req.body || {};
+    const allowedFields = [
+      'title',
+      'description',
+      'status',
+      'priority',
+      'assigneeAgentId',
+      'goalId',
+      'projectId',
+      'blockedBy',
+      'acceptanceCriteria',
+      'deliverables',
+      'parentIssueId',
+    ];
+    const safeUpdates = {};
+    for (const field of allowedFields) {
+      if (body[field] !== undefined) safeUpdates[field] = body[field];
+    }
+
+    if (safeUpdates.assigneeAgentId !== undefined) {
+      if (!safeUpdates.assigneeAgentId) {
+        safeUpdates.assigneeAgentId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(safeUpdates.assigneeAgentId)) {
+          return res.status(400).json({ error: 'Invalid assignee agent ID format' });
+        }
+        const agent = await Agent.findOne({ _id: safeUpdates.assigneeAgentId, companyId: req.issue.companyId }).select('_id');
+        if (!agent) return res.status(400).json({ error: 'Assignee agent must belong to this company' });
+      }
+    }
+
+    if (safeUpdates.goalId !== undefined) {
+      if (!safeUpdates.goalId) {
+        safeUpdates.goalId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(safeUpdates.goalId)) {
+          return res.status(400).json({ error: 'Invalid goal ID format' });
+        }
+        const goalDoc = await Goal.findOne({ _id: safeUpdates.goalId, companyId: req.issue.companyId }).select('_id');
+        if (!goalDoc) return res.status(400).json({ error: 'Goal must belong to this company' });
+      }
+    }
+
+    if (safeUpdates.parentIssueId !== undefined) {
+      if (!safeUpdates.parentIssueId) {
+        safeUpdates.parentIssueId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(safeUpdates.parentIssueId)) {
+          return res.status(400).json({ error: 'Invalid parentIssueId format' });
+        }
+        const parentDoc = await Issue.findOne({ _id: safeUpdates.parentIssueId, companyId: req.issue.companyId }).select('_id');
+        if (!parentDoc) return res.status(400).json({ error: 'Parent issue must belong to this company' });
+      }
+    }
 
     if (safeUpdates.projectId !== undefined) {
       if (!safeUpdates.projectId) {
@@ -375,8 +463,21 @@ router.patch('/issues/:id', loadIssueAndRequireMember, async (req, res) => {
 router.post('/issues/:id/checkout', loadIssueAndRequireMember, async (req, res) => {
   try {
     const { id } = req.params;
-    const runId = req.body.runId || new mongoose.Types.ObjectId();
-    const agentId = req.body.agentId || req.issue.assigneeAgentId || null;
+    const body = req.body || {};
+    if (body.runId !== undefined && !mongoose.Types.ObjectId.isValid(body.runId)) {
+      return res.status(400).json({ error: 'Invalid runId format' });
+    }
+    const runId = body.runId || new mongoose.Types.ObjectId();
+
+    let agentId = req.issue.assigneeAgentId || null;
+    if (body.agentId !== undefined && body.agentId !== null) {
+      if (!mongoose.Types.ObjectId.isValid(body.agentId)) {
+        return res.status(400).json({ error: 'Invalid agentId format' });
+      }
+      const agentDoc = await Agent.findOne({ _id: body.agentId, companyId: req.issue.companyId }).select('_id');
+      if (!agentDoc) return res.status(400).json({ error: 'Agent must belong to this company' });
+      agentId = agentDoc._id;
+    }
     const result = await checkoutIssue({
       companyId: req.issue.companyId,
       issueId: id,
@@ -406,14 +507,17 @@ router.post('/issues/:id/checkout', loadIssueAndRequireMember, async (req, res) 
 router.post('/issues/:id/qa-review', loadIssueAndRequireMember, async (req, res) => {
   try {
     const { id } = req.params;
-    const { passed, feedback } = req.body;
+    const { passed, feedback } = req.body || {};
     const targetStatus = passed ? 'done' : 'todo';
     const updated = await Issue.findByIdAndUpdate(
       id,
       { $set: { status: targetStatus, lockedByRunId: null, lockExpiresAt: null } },
       { new: true }
     );
-    if (feedback) {
+    if (!updated) {
+      return res.status(404).json({ error: 'Issue not found' });
+    }
+    if (typeof feedback === 'string' && feedback.trim()) {
       const commentText = `[QA Review: ${passed ? 'PASSED' : 'REJECTED'}] ${feedback}`;
       await IssueComment.create({
         companyId: updated.companyId,
@@ -469,20 +573,21 @@ router.get('/issues/:id/comments', loadIssueAndRequireMember, async (req, res) =
 router.post('/issues/:id/comments', loadIssueAndRequireMember, async (req, res) => {
   try {
     const { id } = req.params;
-    const { body, content, authorType, authorName } = req.body;
+    const { body, content } = req.body || {};
     const issue = req.issue;
 
-    const commentText = content || body || '';
-    if (!commentText.trim()) {
+    const rawText = typeof content === 'string' ? content : typeof body === 'string' ? body : '';
+    const commentText = rawText.trim();
+    if (!commentText) {
       return res.status(400).json({ error: 'Comment content is required' });
     }
 
     const comment = await IssueComment.create({
       companyId: issue.companyId,
       issueId: id,
-      authorType: authorType || 'user',
+      authorType: 'user',
       authorUserId: req.user ? req.user._id : null,
-      authorName: authorName || (req.user ? req.user.name : 'Board Operator'),
+      authorName: req.user ? req.user.name : 'Board Operator',
       content: commentText,
       body: commentText,
     });
@@ -529,12 +634,17 @@ router.post('/issues/:id/comments', loadIssueAndRequireMember, async (req, res) 
 // ── POST /api/companies/:cid/plans/generate (AI Plan Decomposition) ──
 router.post('/companies/:cid/plans/generate', requireCompanyMember, async (req, res) => {
   try {
-    const { objective, context } = req.body;
+    const { objective, context } = req.body || {};
+    if (typeof objective !== 'string' || !objective.trim()) {
+      return res.status(400).json({ error: 'Objective string is required' });
+    }
+    const cleanObjective = objective.trim().slice(0, 1000);
+    const cleanContext = typeof context === 'string' ? context.trim().slice(0, 2000) : '';
     const prompt = `You are the Lead Strategic AI Planner for an autonomous software organization.
 Decompose the following high-level objective into 3 atomic, actionable engineering tasks with acceptance criteria.
 
-Objective: ${objective}
-${context ? `Context: ${context}` : ''}
+Objective: ${cleanObjective}
+${cleanContext ? `Context: ${cleanContext}` : ''}
 
 Respond ONLY in valid JSON matching this exact structure:
 {
@@ -554,8 +664,10 @@ Respond ONLY in valid JSON matching this exact structure:
       try {
         const aiResult = await callGemini({
           apiKey,
-          systemInstruction: 'You are an AI task decomposition engine. Always return valid JSON only.',
-          messages: [{ role: 'user', content: prompt }],
+          messages: [
+            { role: 'system', content: 'You are an AI task decomposition engine. Always return valid JSON only.' },
+            { role: 'user', content: prompt },
+          ],
           tools: [],
           model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
         });
@@ -564,7 +676,7 @@ Respond ONLY in valid JSON matching this exact structure:
         const parsed = JSON.parse(rawText);
         return res.json({
           plan: {
-            objective,
+            objective: cleanObjective,
             estimatedTotalMicrocents: aiResult.costMicrocents || 15000,
             tasks: parsed.tasks || [],
           },
@@ -578,11 +690,11 @@ Respond ONLY in valid JSON matching this exact structure:
     // High quality template fallback
     res.json({
       plan: {
-        objective,
+        objective: cleanObjective,
         estimatedTotalMicrocents: 18000,
         tasks: [
           {
-            title: `Architect technical specification for: ${objective.slice(0, 45)}`,
+            title: `Architect technical specification for: ${cleanObjective.slice(0, 45)}`,
             description: 'Evaluate schema impacts, API contracts, and tenant boundary constraints.',
             priority: 'high',
             assigneeRole: 'cto',

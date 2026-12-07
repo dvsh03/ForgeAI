@@ -262,7 +262,11 @@ export default function IssuesBoard({
   useEffect(() => {
     if (selectedIssue && issuesQuery.data) {
       const refreshed = issuesQuery.data.find((i) => i._id === selectedIssue._id);
-      if (refreshed) setSelectedIssue(refreshed);
+      if (refreshed) {
+        setSelectedIssue(refreshed);
+      } else {
+        setSelectedIssue(null);
+      }
     }
   }, [issuesQuery.data, selectedIssue]);
 
@@ -416,7 +420,7 @@ export default function IssuesBoard({
 
   const handleDragStart = useCallback(
     (e: DragEvent<HTMLDivElement>, issue: Issue) => {
-      if (issue.lockedByRunId && new Date(issue.lockExpiresAt!) > new Date()) {
+      if (issue.lockedByRunId && issue.lockExpiresAt && new Date(issue.lockExpiresAt).getTime() > Date.now()) {
         e.preventDefault();
         return;
       }
@@ -477,7 +481,9 @@ export default function IssuesBoard({
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, issue: Issue) => {
       e.preventDefault();
-      setContextMenu({ issue, x: e.clientX, y: e.clientY });
+      const clampedX = Math.max(8, Math.min(e.clientX, window.innerWidth - 190));
+      const clampedY = Math.max(8, Math.min(e.clientY, window.innerHeight - 240));
+      setContextMenu({ issue, x: clampedX, y: clampedY });
     },
     [],
   );
@@ -787,8 +793,9 @@ export default function IssuesBoard({
                       (bid) => issueStatusMap.get(bid) !== 'done',
                     );
                     const isLocked =
-                      !!issue.lockedByRunId &&
-                      new Date(issue.lockExpiresAt!) > new Date();
+                      Boolean(issue.lockedByRunId) &&
+                      Boolean(issue.lockExpiresAt) &&
+                      new Date(issue.lockExpiresAt!).getTime() > Date.now();
                     const isDragging = draggedIssueId === issue._id;
                     const checkedCount =
                       issue.acceptanceCriteria?.filter(

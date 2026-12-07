@@ -38,14 +38,18 @@ async function sweepZombieLocks() {
         });
       }
 
-      // Unlock issue and revert to 'todo'
-      await Issue.findByIdAndUpdate(issue._id, {
-        $set: {
-          lockedByRunId: null,
-          lockExpiresAt: null,
-          status: 'todo'
+      // Unlock issue ONLY if it is still locked by this expired runId
+      const unlocked = await Issue.findOneAndUpdate(
+        { _id: issue._id, lockedByRunId: runId },
+        {
+          $set: {
+            lockedByRunId: null,
+            lockExpiresAt: null,
+            status: 'todo',
+          },
         }
-      });
+      );
+      if (!unlocked) continue;
 
       // Reset Agent status to 'idle' unless paused, terminated, or budget_stopped
       if (agentId) {
@@ -67,14 +71,27 @@ async function sweepZombieLocks() {
 
     for (const run of orphanRuns) {
       console.warn(`[Watchdog] Marking orphan HeartbeatRun ${run._id} as stalled.`);
-      run.status = 'stalled';
-      run.endedAt = now;
-      run.logs.push({
-        ts: now,
-        level: 'warn',
-        message: 'Watchdog: Run timed out with no active issue lease.'
-      });
-      await run.save();
+      await HeartbeatRun.updateOne(
+        { _id: run._id, status: 'running' },
+        {
+          $set: {
+            status: 'stalled',
+            endedAt: now,
+          },
+          $push: {
+            logs: {
+              $each: [
+                {
+                  ts: now,
+                  level: 'warn',
+                  message: 'Watchdog: Run timed out with no active issue lease.',
+                },
+              ],
+              $slice: -50,
+            },
+          },
+        }
+      );
 
       if (run.agentId) {
         await Agent.updateOne(

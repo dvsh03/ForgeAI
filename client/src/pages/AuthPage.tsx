@@ -408,7 +408,7 @@ export default function AuthPage({ onAuthSuccess }: AuthPageProps) {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={8}
+                  minLength={mode === 'login' ? undefined : 8}
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

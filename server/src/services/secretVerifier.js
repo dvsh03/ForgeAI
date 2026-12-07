@@ -251,9 +251,7 @@ async function listAvailableModels({ companyId, adapterType = 'groq_llm', baseUr
 
   const canonicalKey = inferCanonicalKey(adapterType, baseUrl, secretKeyName);
   const allowKeyLookup =
-    adapterType !== 'openai_compatible' ||
-    Boolean(String(secretKeyName || '').trim()) ||
-    isKnownDiscoveryHost(baseUrl);
+    adapterType !== 'openai_compatible' || isKnownDiscoveryHost(baseUrl);
   const pool = allowKeyLookup ? await vaultService.getDecryptedSecretsByPrefix(companyId, canonicalKey) : [];
   const apiKey = pool.length > 0 ? pool[0].value : '';
   const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(String(baseUrl || '').trim());

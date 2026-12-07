@@ -3,12 +3,12 @@
  */
 const escapeCSV = (value) => {
   if (value === null || value === undefined) return '""';
-  const stringValue = typeof value === 'object' ? JSON.stringify(value) : String(value);
-  // If value contains comma, quotes, or newlines, quote it and escape internal quotes
-  if (/[",\n\r]/.test(stringValue)) {
-    return `"${stringValue.replace(/"/g, '""')}"`;
+  let stringValue = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  // Prevent CSV/spreadsheet formula injection (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(stringValue)) {
+    stringValue = `'${stringValue}`;
   }
-  return `"${stringValue}"`;
+  return `"${stringValue.replace(/"/g, '""')}"`;
 };
 
 /**

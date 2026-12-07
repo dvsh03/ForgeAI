@@ -38,6 +38,19 @@ export function useWorkspaceStream(companyId: string | null | undefined) {
           signal: controller.signal,
         });
 
+        if (res.status === 401 && token) {
+          aborted = true;
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          localStorage.removeItem('activeCompanyId');
+          window.dispatchEvent(new Event('auth:logout'));
+          return;
+        }
+        if (res.status === 403 || res.status === 404) {
+          aborted = true;
+          return;
+        }
+
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('text/event-stream') || !res.body) {
           throw new Error(`Workspace SSE unavailable (${res.status})`);

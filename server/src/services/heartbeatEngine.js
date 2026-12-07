@@ -20,6 +20,7 @@ const { executeAdapter } = require('../adapters/adapterExecutor');
 const { buildToolsForAgent, executeCustomTool } = require('./customToolExecutor');
 const { executeWikipediaSearch, executeFetchPublicUrl } = require('./builtinWebTools');
 const { allocateIssueKey } = require('../utils/issueKey');
+const { redactSecretsFromText } = require('../utils/ssrfGuard');
 
 // Global event bus for streaming SSE events to connected frontend clients
 const runEventBus = new EventEmitter();
@@ -39,10 +40,11 @@ const MAX_TOOL_STEPS = 5;
  * Executes a single tool action returned by the LLM
  */
 async function executeToolAction({ toolCall, agent, currentIssue, run, customToolMap, onLog }) {
-  const { name, arguments: args } = toolCall;
+  const { name, arguments: args = {} } = toolCall;
   onLog('TOOL_CALL', `Executing tool [${name}]: ${JSON.stringify(args)}`);
 
-  switch (name) {
+  try {
+    switch (name) {
     case 'create_subtask': {
       // Find candidate subordinate agent by role
       const subAgent = await Agent.findOne({
@@ -154,10 +156,23 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
       }
 
       const deliverableType = args.kind === 'link' ? 'url' : (args.kind || 'url');
-      const rawContentOrUrl = args.contentOrUrl || args.content || args.url || '';
+      const rawContentOrUrl = String(args.contentOrUrl || args.content || args.url || '').trim();
+      if (!rawContentOrUrl) {
+        return { success: false, error: 'Deliverable content or URL is required.' };
+      }
+      if (deliverableType === 'url') {
+        try {
+          const parsedUrl = new URL(rawContentOrUrl);
+          if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+            return { success: false, error: 'URL deliverables must use http:// or https://.' };
+          }
+        } catch {
+          return { success: false, error: 'Invalid URL deliverable format.' };
+        }
+      }
       const deliverable = {
         type: deliverableType,
-        title: args.label || 'Artifact / Proof',
+        title: String(args.label || 'Artifact / Proof').trim() || 'Artifact / Proof',
         contentOrUrl: rawContentOrUrl
       };
 
@@ -254,12 +269,18 @@ async function executeToolAction({ toolCall, agent, currentIssue, run, customToo
             onLog,
           });
         } catch (toolErr) {
-          onLog('ERROR', `External tool [${name}] failed: ${toolErr.message}`);
-          return { success: false, error: toolErr.message };
+          const safeToolMsg = redactSecretsFromText(toolErr?.message || 'External tool failed');
+          onLog('ERROR', `External tool [${name}] failed: ${safeToolMsg}`);
+          return { success: false, error: safeToolMsg };
         }
       }
       onLog('WARN', `Unrecognized tool call: ${name}`);
       return { success: false, error: `Unknown tool: ${name}` };
+  }
+  } catch (actionErr) {
+    const safeActionMsg = redactSecretsFromText(actionErr?.message || 'Tool execution error');
+    onLog('ERROR', `Tool [${name}] failed: ${safeActionMsg}`);
+    return { success: false, error: safeActionMsg };
   }
 }
 
@@ -359,26 +380,26 @@ async function executeHeartbeat({
 
   onLog('SYSTEM', `Agent [${agent.name}] (${agent.role}) woke up via ${triggerType} trigger.`);
 
-  // Flip agent status to 'running' only if not paused, terminated, or budget_stopped
-  const currentAgentState = await Agent.findById(agent._id);
-  if (!currentAgentState || ['paused', 'terminated', 'budget_stopped'].includes(currentAgentState.status)) {
+  // Atomically claim agent status to 'running' unless already running, paused, terminated, or budget_stopped
+  const claimedAgent = await Agent.findOneAndUpdate(
+    { _id: agent._id, status: { $nin: ['running', 'paused', 'terminated', 'budget_stopped'] } },
+    { $set: { status: 'running', lastHeartbeatAt: new Date(), lastActiveAt: new Date() } },
+    { new: true }
+  );
+  if (!claimedAgent) {
+    const currentAgentState = await Agent.findById(agent._id).select('status').lean();
     const abortMsg = `Aborting heartbeat: agent status is ${currentAgentState?.status || 'missing'}`;
     onLog('WARN', abortMsg);
     run.status = currentAgentState?.status === 'budget_stopped' ? 'budget_stopped' : 'failed';
     run.errorMessage = abortMsg;
     run.endedAt = new Date();
-    await run.save();
+    await run.save().catch(() => {});
     if (wakeupId) {
       await WakeupQueue.findByIdAndUpdate(wakeupId, { status: 'failed', processedAt: new Date() }).catch(() => {});
     }
     runEventBus.emit(`run:${run._id}`, { event: 'done', data: { status: run.status } });
     return run;
   }
-
-  await Agent.updateOne(
-    { _id: agent._id, status: { $nin: ['paused', 'terminated', 'budget_stopped'] } },
-    { $set: { status: 'running', lastHeartbeatAt: new Date(), lastActiveAt: new Date() } }
-  );
 
   emitCompanyEvent(companyId, 'run_started', {
     runId: run._id.toString(),
@@ -646,33 +667,35 @@ Operating Rules:
       data: { inputTokens, outputTokens, costMicrocents }
     });
 
-    // Check circuit breaker thresholds
-    const monthlyLimitMicrocents = (updatedAgent.budgetMonthlyCents || 100) * 10000;
-    const currentSpend = updatedAgent.spentMonthlyMicrocents;
-    const spendRatio = currentSpend / monthlyLimitMicrocents;
+    if (updatedAgent) {
+      // Check circuit breaker thresholds
+      const monthlyCents = updatedAgent.budgetMonthlyCents ?? 100;
+      const monthlyLimitMicrocents = monthlyCents * 10000;
+      const currentSpend = updatedAgent.spentMonthlyMicrocents || 0;
+      const spendRatio = monthlyLimitMicrocents <= 0 ? (currentSpend >= 0 ? 1 : 0) : currentSpend / monthlyLimitMicrocents;
 
-    if (spendRatio >= 1.0) {
-      onLog('ERROR', `100% Monthly budget cap reached ($${(currentSpend/1000000).toFixed(2)} / $${(monthlyLimitMicrocents/1000000).toFixed(2)}). Tripping circuit breaker.`);
-      updatedAgent.status = 'budget_stopped';
-      await updatedAgent.save();
+      if (spendRatio >= 1.0) {
+        onLog('ERROR', `100% Monthly budget cap reached ($${(currentSpend/1000000).toFixed(2)} / $${(monthlyLimitMicrocents/1000000).toFixed(2)}). Tripping circuit breaker.`);
+        updatedAgent.status = 'budget_stopped';
+        await updatedAgent.save();
 
-      await BudgetIncident.create({
-        companyId,
-        agentId: updatedAgent._id,
-        budgetMonthlyCents: updatedAgent.budgetMonthlyCents || 100,
-        spentMonthlyMicrocents: currentSpend,
-        threshold: 100,
-        status: 'open',
-        resolutionNote: 'Circuit breaker auto-stop triggered at 100% spend limit.'
-      });
-      run.status = 'budget_stopped';
-    } else if (spendRatio >= 0.8) {
-      onLog('WARN', `Agent spend reached ${(spendRatio * 100).toFixed(1)}% of monthly budget warning threshold.`);
+        await BudgetIncident.create({
+          companyId,
+          agentId: updatedAgent._id,
+          budgetMonthlyCents: monthlyCents,
+          spentMonthlyMicrocents: currentSpend,
+          threshold: 100,
+          status: 'open',
+          resolutionNote: 'Circuit breaker auto-stop triggered at 100% spend limit.'
+        });
+        run.status = 'budget_stopped';
+      } else if (spendRatio >= 0.8) {
+        onLog('WARN', `Agent spend reached ${(spendRatio * 100).toFixed(1)}% of monthly budget warning threshold.`);
+      }
     }
 
     // Stage 7: Lock Release & SSE Stream Close
     if (lockedIssue) {
-      // If issue was not moved to in_review, keep current status or release lease
       await releaseIssueLock({
         issueId: lockedIssue._id,
         runId: run._id,
@@ -694,35 +717,40 @@ Operating Rules:
 
     onLog('SUCCESS', `Heartbeat run completed successfully (${run.status}).`);
   } catch (error) {
-    onLog('ERROR', `Heartbeat error: ${error.message}`);
+    const safeErrorMsg = redactSecretsFromText(error?.message || 'Heartbeat execution failed');
+    onLog('ERROR', `Heartbeat error: ${safeErrorMsg}`);
     run.status = 'failed';
-    run.errorMessage = error.message;
+    run.errorMessage = safeErrorMsg;
 
-    // Ensure locks are safely released on failure
+    // Ensure locks are safely released on failure without reverting submitted QA tickets
     if (lockedIssue) {
       await releaseIssueLock({
         issueId: lockedIssue._id,
         runId: run._id,
-        newStatus: 'todo',
+        newStatus: lockedIssue.status === 'in_review' ? 'in_review' : 'todo',
         newHydratedCommentCount: totalCommentsHydratedCount
-      });
+      }).catch(() => {});
     }
 
     // Reset agent status to idle unless budget_stopped, paused, or terminated
     await Agent.updateOne(
       { _id: agent._id, status: { $nin: ['paused', 'terminated', 'budget_stopped'] } },
       { $set: { status: 'idle' } }
-    );
+    ).catch(() => {});
   } finally {
-    run.endedAt = new Date();
-    await run.save();
+    try {
+      run.endedAt = new Date();
+      await run.save();
+    } catch (saveErr) {
+      console.error(`[HeartbeatEngine] Failed to save final HeartbeatRun ${run._id}:`, saveErr.message);
+    }
 
     // Mark WakeupQueue entry complete or failed
     if (wakeupId) {
       await WakeupQueue.findByIdAndUpdate(wakeupId, {
         status: run.status === 'failed' ? 'failed' : 'completed',
         processedAt: new Date()
-      });
+      }).catch(() => {});
     }
 
     // Emit final 'done' SSE event

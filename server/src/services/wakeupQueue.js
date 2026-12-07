@@ -42,9 +42,12 @@ async function enqueueWakeup({ companyId, agentId, triggerType, targetIssueId = 
   });
 
   if (existingQueued) {
-    // Coalesce: Merge payload and increment count
+    // Coalesce: Merge payload, keep manual trigger priority, and sync targetIssueId
     existingQueued.coalescedCount += 1;
-    if (resolvedTargetIssueId && !existingQueued.targetIssueId) {
+    if (triggerType === 'manual' && existingQueued.triggerType !== 'manual') {
+      existingQueued.triggerType = 'manual';
+    }
+    if (resolvedTargetIssueId) {
       existingQueued.targetIssueId = resolvedTargetIssueId;
     }
     existingQueued.payload = {
@@ -109,7 +112,8 @@ async function canAgentExecute(companyId, agentId, triggerType = 'manual') {
   }
 
   // 3. Pre-flight Budget check (Microcent gate: 1 cent = 10,000 microcents)
-  const budgetMicrocents = (agent.budgetMonthlyCents || 100) * 10000;
+  const monthlyCents = agent.budgetMonthlyCents ?? 100;
+  const budgetMicrocents = monthlyCents * 10000;
   const spentMicrocents = agent.spentMonthlyMicrocents || 0;
 
   if (spentMicrocents >= budgetMicrocents) {
@@ -120,7 +124,7 @@ async function canAgentExecute(companyId, agentId, triggerType = 'manual') {
     await BudgetIncident.create({
       companyId,
       agentId,
-      budgetMonthlyCents: agent.budgetMonthlyCents || 100,
+      budgetMonthlyCents: monthlyCents,
       spentMonthlyMicrocents: spentMicrocents,
       threshold: 100,
       status: 'open',
@@ -178,17 +182,22 @@ async function processPendingWakeups({ maxDispatches = 5, runExecutor = null } =
     const companyIds = await WakeupQueue.distinct('companyId', { status: 'queued' });
     const dispatchedTasks = [];
 
+    const dispatchedAgentIds = new Set();
+
     for (const companyId of companyIds) {
       while (dispatchedTasks.length < maxDispatches) {
         const eligible = await getNextEligibleWakeup(companyId);
         if (!eligible) break;
+        const agentKey = eligible.wakeup.agentId.toString();
+        if (dispatchedAgentIds.has(agentKey)) break;
 
         const claimed = await WakeupQueue.findOneAndUpdate(
           { _id: eligible.wakeup._id, status: 'queued' },
-          { $set: { status: 'processing' } },
+          { $set: { status: 'processing', startedAt: new Date() } },
           { new: true }
         );
         if (!claimed) continue;
+        dispatchedAgentIds.add(agentKey);
 
         const targetIssueId = claimed.targetIssueId || (claimed.payload && claimed.payload.issueId) || null;
         const run = await HeartbeatRun.create({

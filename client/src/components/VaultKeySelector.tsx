@@ -129,7 +129,7 @@ export default function VaultKeySelector({
     return () => {
       active = false;
     };
-  }, [companyId, refreshTrigger, autoSelectFirstIfEmpty, isManualMode]);
+  }, [companyId, refreshTrigger, autoSelectFirstIfEmpty]);
 
   const normalizedValue = value.trim().toUpperCase();
   const matchedInVault = secrets.some((s) => s.key === normalizedValue);

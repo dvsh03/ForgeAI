@@ -41,7 +41,7 @@ export default function ModelSelectorField({
   onChangeRef.current = onChange;
 
   const fetchModels = useCallback(
-    async (applyAutoFill: boolean) => {
+    async (applyAutoFill: boolean, signal?: AbortSignal) => {
       if (!companyId || adapterType === 'http_webhook') return;
       setLoading(true);
       try {
@@ -53,6 +53,7 @@ export default function ModelSelectorField({
         const data = await apiGet<ModelsResponse>(
           `/api/companies/${companyId}/secrets/models?${params.toString()}`,
         );
+        if (signal?.aborted) return;
         const list = Array.isArray(data.models) ? data.models : [];
         setModels(list);
         setSource(data.source);
@@ -69,19 +70,23 @@ export default function ModelSelectorField({
           setCustomMode(false);
         }
       } catch {
-        setModels([]);
+        if (!signal?.aborted) setModels([]);
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
     [companyId, adapterType, baseUrl, secretKeyName],
   );
 
   useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void fetchModels(autoFillOnAdapterChange);
+      void fetchModels(autoFillOnAdapterChange, controller.signal);
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, [fetchModels, autoFillOnAdapterChange]);
 
   if (adapterType === 'http_webhook') {
@@ -89,7 +94,15 @@ export default function ModelSelectorField({
   }
 
   const isKnownOption = models.includes(value);
-  const selectValue = customMode ? '__CUSTOM__' : isKnownOption ? value : value ? '__CUSTOM__' : '';
+  const selectValue = customMode
+    ? '__CUSTOM__'
+    : isKnownOption
+      ? value
+      : models.length === 0 && value
+        ? value
+        : value
+          ? '__CUSTOM__'
+          : '';
 
   return (
     <div className="space-y-1.5">
@@ -145,7 +158,7 @@ export default function ModelSelectorField({
         <option value="__CUSTOM__">Custom model ID...</option>
       </select>
 
-      {(customMode || (value && models.length > 0 && !isKnownOption)) && (
+      {(customMode || (value && !isKnownOption)) && (
         <input
           required
           value={value}

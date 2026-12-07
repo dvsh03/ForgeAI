@@ -56,10 +56,11 @@ const COMMON_SECRET_KEYS = [
 
 interface SettingsPageProps {
   companyId: string;
+  onWorkspaceCreated?: (company: Company) => void;
   onWorkspaceDeleted?: (companyId: string) => void;
 }
 
-export default function SettingsPage({ companyId, onWorkspaceDeleted }: SettingsPageProps) {
+export default function SettingsPage({ companyId, onWorkspaceCreated, onWorkspaceDeleted }: SettingsPageProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [company, setCompany] = useState<Company | null>(null);
@@ -85,7 +86,7 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
   const importInputRef = useRef<HTMLInputElement>(null);
   const [statusMessage, setStatusMessage] = useState('');
   const [members, setMembers] = useState<CompanyMember[]>([]);
-  const [currentUserRole, setCurrentUserRole] = useState<CompanyRole>('owner');
+  const [currentUserRole, setCurrentUserRole] = useState<CompanyRole>('viewer');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'admin' | 'member' | 'viewer'>('viewer');
   const [inviting, setInviting] = useState(false);
@@ -271,7 +272,7 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     setSecretError('');
     setVaultStatus('');
     try {
-      await apiDelete(`/api/companies/${companyId}/secrets/${key}`);
+      await apiDelete(`/api/companies/${companyId}/secrets/${encodeURIComponent(key)}`);
       setSecrets((current) => current.filter((item) => item.key !== key));
       setVerifyStates((prev) => {
         const next = { ...prev };
@@ -288,21 +289,18 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
     try {
       await apiDownload(`/api/companies/${companyId}/export`, `forge-${company?.issuePrefix || 'company'}-${Date.now()}.json`);
       setStatusMessage('Company JSON exported with secrets scrubbed.');
-    } catch {
-      const data = JSON.stringify({ company, agents: [], goals: [], issues: [], comments: [] }, null, 2);
-      const objectUrl = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = `forge-${company?.issuePrefix || 'company'}-${Date.now()}.json`;
-      link.click();
-      URL.revokeObjectURL(objectUrl);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Unable to export workspace JSON.');
     }
   };
 
   const importCompany = async (file: File) => {
     try {
       const data = JSON.parse(await file.text());
-      await apiPost<{ company: Company }>('/api/companies/import', data);
+      const res = await apiPost<{ company?: Company }>('/api/companies/import', data);
+      if (res?.company && onWorkspaceCreated) {
+        onWorkspaceCreated(res.company);
+      }
       setStatusMessage('Company imported successfully. API secrets must be added again.');
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'Import failed.');
@@ -356,16 +354,18 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
           {company && (
             <div className="mt-4 space-y-4">
               <label className="block text-xs text-zinc-500">Company name
-                <input value={company.name} onChange={(event) => setCompany({ ...company, name: event.target.value })} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-200" />
+                <input value={company.name} disabled={!canManageAdmin} onChange={(event) => setCompany({ ...company, name: event.target.value })} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-200 disabled:opacity-60" />
               </label>
               <label className="block text-xs text-zinc-500">Monthly budget cap (USD cents)
-                <input type="number" min="0" value={company.budgetMonthlyCents} onChange={(event) => setCompany({ ...company, budgetMonthlyCents: Number(event.target.value) })} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-200" />
+                <input type="number" min="0" disabled={!canManageAdmin} value={company.budgetMonthlyCents} onChange={(event) => setCompany({ ...company, budgetMonthlyCents: Number(event.target.value) })} className="mt-2 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-200 disabled:opacity-60" />
               </label>
               <label className="flex items-center justify-between rounded-lg border border-zinc-800 px-3 py-3 text-xs text-zinc-300">
                 Require approval for new agent hires
-                <input type="checkbox" checked={company.requireHireApproval} onChange={(event) => setCompany({ ...company, requireHireApproval: event.target.checked })} className="h-4 w-4 accent-violet-600" />
+                <input type="checkbox" disabled={!canManageAdmin} checked={company.requireHireApproval} onChange={(event) => setCompany({ ...company, requireHireApproval: event.target.checked })} className="h-4 w-4 accent-violet-600 disabled:opacity-60" />
               </label>
-              <button type="button" onClick={saveCompany} disabled={saving} className="rounded-md bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">{saving ? 'Saving...' : 'Save settings'}</button>
+              {canManageAdmin && (
+                <button type="button" onClick={saveCompany} disabled={saving} className="rounded-md bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50">{saving ? 'Saving...' : 'Save settings'}</button>
+              )}
               {workspaceStatus && <p role="status" className="text-xs text-emerald-400">{workspaceStatus}</p>}
             </div>
           )}
@@ -410,23 +410,25 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
                       </p>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={isVerifying}
-                      onClick={() => void verifySecret(secret.key)}
-                      title={`Verify ${secret.key} against provider`}
-                      className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-violet-500/50 hover:text-violet-300 disabled:opacity-50"
-                    >
-                      {isVerifying ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="h-3 w-3 text-violet-400" />
-                      )}
-                      {isVerifying ? 'Checking...' : 'Verify'}
-                    </button>
-                    <button type="button" onClick={() => removeSecret(secret.key)} className="rounded-md p-2 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
-                  </div>
+                  {canManageAdmin && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isVerifying}
+                        onClick={() => void verifySecret(secret.key)}
+                        title={`Verify ${secret.key} against provider`}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:border-violet-500/50 hover:text-violet-300 disabled:opacity-50"
+                      >
+                        {isVerifying ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="h-3 w-3 text-violet-400" />
+                        )}
+                        {isVerifying ? 'Checking...' : 'Verify'}
+                      </button>
+                      <button type="button" onClick={() => removeSecret(secret.key)} className="rounded-md p-2 text-zinc-500 hover:bg-red-500/10 hover:text-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -436,7 +438,9 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
               </p>
             )}
           </div>
-          <button type="button" onClick={() => { setSecretError(''); setSecretOpen(true); }} className="mt-3 flex items-center gap-2 rounded-md border border-violet-500/40 px-3 py-2 text-xs text-violet-300 transition-colors hover:bg-violet-500/10"><Plus className="h-3.5 w-3.5" />Add Secret</button>
+          {canManageAdmin && (
+            <button type="button" onClick={() => { setSecretError(''); setSecretOpen(true); }} className="mt-3 flex items-center gap-2 rounded-md border border-violet-500/40 px-3 py-2 text-xs text-violet-300 transition-colors hover:bg-violet-500/10"><Plus className="h-3.5 w-3.5" />Add Secret</button>
+          )}
           {vaultStatus && <p role="status" className="mt-3 text-xs text-emerald-400">{vaultStatus}</p>}
         </section>
 
@@ -557,34 +561,38 @@ export default function SettingsPage({ companyId, onWorkspaceDeleted }: Settings
               if (file) void importCompany(file);
               event.target.value = '';
             }} />
-            <button type="button" disabled={seeding} onClick={seedDemo} className="flex items-center gap-2 rounded-md bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"><Sparkles className="h-3.5 w-3.5" />{seeding ? 'Seeding...' : 'Load Demo Company'}</button>
+            {canManageAdmin && (
+              <button type="button" disabled={seeding} onClick={seedDemo} className="flex items-center gap-2 rounded-md bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"><Sparkles className="h-3.5 w-3.5" />{seeding ? 'Seeding...' : 'Load Demo Company'}</button>
+            )}
           </div>
           {statusMessage && <p role="status" className="mt-3 text-xs text-emerald-400">{statusMessage}</p>}
         </section>
 
-        <section className="rounded-xl border border-red-900/50 bg-red-950/10 p-5 lg:col-span-2">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-red-300">Danger Zone</h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                Permanently delete this workspace and its agents, goals, and issues. This action cannot be undone.
-              </p>
+        {currentUserRole === 'owner' && (
+          <section className="rounded-xl border border-red-900/50 bg-red-950/10 p-5 lg:col-span-2">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-red-300">Danger Zone</h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Permanently delete this workspace and its agents, goals, and issues. This action cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!company}
+                onClick={() => {
+                  setConfirmDeleteName('');
+                  setDeleteError('');
+                  setDeleteOpen(true);
+                }}
+                className="flex shrink-0 items-center gap-2 rounded-md border border-red-500/40 bg-red-600/20 px-3 py-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-600/30 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Workspace
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={!company}
-              onClick={() => {
-                setConfirmDeleteName('');
-                setDeleteError('');
-                setDeleteOpen(true);
-              }}
-              className="flex shrink-0 items-center gap-2 rounded-md border border-red-500/40 bg-red-600/20 px-3 py-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-600/30 disabled:opacity-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete Workspace
-            </button>
-          </div>
-        </section>
+          </section>
+        )}
       </div>
       {deleteOpen && company && (
         <AnimatedDialog

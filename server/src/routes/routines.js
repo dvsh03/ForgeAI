@@ -196,10 +196,28 @@ router.patch('/routines/:routineId', loadRoutineAndRequireMember, async (req, re
       req.routine.enabled = Boolean(enabled);
     }
     if (projectId !== undefined) {
-      req.routine.projectId = projectId && mongoose.Types.ObjectId.isValid(projectId) ? projectId : null;
+      if (!projectId) {
+        req.routine.projectId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(projectId)) {
+          return res.status(400).json({ error: 'Invalid projectId format' });
+        }
+        const project = await Project.findOne({ _id: projectId, companyId: req.routine.companyId }).select('_id');
+        if (!project) return res.status(400).json({ error: 'Project must belong to this company' });
+        req.routine.projectId = project._id;
+      }
     }
     if (goalId !== undefined) {
-      req.routine.goalId = goalId && mongoose.Types.ObjectId.isValid(goalId) ? goalId : null;
+      if (!goalId) {
+        req.routine.goalId = null;
+      } else {
+        if (!mongoose.Types.ObjectId.isValid(goalId)) {
+          return res.status(400).json({ error: 'Invalid goalId format' });
+        }
+        const goal = await Goal.findOne({ _id: goalId, companyId: req.routine.companyId }).select('_id');
+        if (!goal) return res.status(400).json({ error: 'Goal must belong to this company' });
+        req.routine.goalId = goal._id;
+      }
     }
 
     await req.routine.save();

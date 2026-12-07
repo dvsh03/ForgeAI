@@ -40,6 +40,12 @@ const authenticateJWT = async (req, res, next) => {
       });
     }
 
+    if (typeof decoded.tokenVersion === 'number' && decoded.tokenVersion !== (user.tokenVersion || 0)) {
+      return res.status(401).json({
+        error: 'Session has been invalidated after a password change. Please sign in again.',
+      });
+    }
+
     req.user = user;
     next();
   } catch (err) {

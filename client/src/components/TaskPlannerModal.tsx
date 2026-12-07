@@ -63,7 +63,7 @@ const PRIORITY_CONFIG = {
 } as const;
 
 function PriorityBadge({ priority }: { priority: PlanTask['priority'] }) {
-  const cfg = PRIORITY_CONFIG[priority];
+  const cfg = PRIORITY_CONFIG[priority] ?? PRIORITY_CONFIG.medium;
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${cfg.className}`}
@@ -121,20 +121,26 @@ export default function TaskPlannerModal({
         body,
       ),
     onSuccess: (data) => {
-      const enriched = data.plan.tasks.map((t) => {
-        if (!t.assigneeAgentId && t.assigneeRole && agentsQuery.data?.length) {
+      const rawTasks = Array.isArray(data?.plan?.tasks) ? data.plan.tasks : [];
+      const enriched = rawTasks.map((t) => {
+        const normalizedTask: PlanTask = {
+          ...t,
+          priority: (PRIORITY_CONFIG[t.priority] ? t.priority : 'medium'),
+          acceptanceCriteria: Array.isArray(t.acceptanceCriteria) ? t.acceptanceCriteria : [],
+        };
+        if (!normalizedTask.assigneeAgentId && normalizedTask.assigneeRole && agentsQuery.data?.length) {
           const matched = agentsQuery.data.find((a) =>
-            a.role.toLowerCase().includes(t.assigneeRole!.toLowerCase()),
+            a.role.toLowerCase().includes(normalizedTask.assigneeRole!.toLowerCase()),
           );
           if (matched) {
             return {
-              ...t,
+              ...normalizedTask,
               assigneeAgentId: matched._id,
               assigneeName: matched.name,
             };
           }
         }
-        return t;
+        return normalizedTask;
       });
       setTasks(enriched);
       setExpandedIdx(new Set(enriched.map((_, i) => i)));
@@ -158,8 +164,8 @@ export default function TaskPlannerModal({
             priority: task.priority,
             assigneeAgentId: task.assigneeAgentId || undefined,
             status: 'backlog',
-            acceptanceCriteria: task.acceptanceCriteria
-              .filter((text) => text.trim())
+            acceptanceCriteria: (task.acceptanceCriteria ?? [])
+              .filter((text) => typeof text === 'string' && text.trim())
               .map((text, idx) => ({
                 id: `ac_${Date.now()}_${idx}`,
                 text: text.trim(),
@@ -564,7 +570,7 @@ export default function TaskPlannerModal({
                             </button>
                           </div>
                           <div className="space-y-1.5">
-                            {task.acceptanceCriteria.map((crit, ci) => (
+                            {(task.acceptanceCriteria ?? []).map((crit, ci) => (
                               <div key={ci} className="flex items-center gap-1.5">
                                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
                                 <input

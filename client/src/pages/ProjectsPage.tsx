@@ -59,9 +59,23 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
     void loadProjects();
   }, [loadProjects]);
 
+  const isSafeHttpUrl = (raw?: string): boolean => {
+    if (!raw) return false;
+    try {
+      const parsed = new URL(raw.trim());
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  };
+
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    if (form.repoUrl.trim() && !isSafeHttpUrl(form.repoUrl)) {
+      toast.error('Invalid repository URL', 'Only http:// and https:// URLs are permitted.');
+      return;
+    }
     setSaving(true);
     try {
       await apiPost(`/api/companies/${companyId}/projects`, {
@@ -226,18 +240,23 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
                         Lead: {lead.name}
                       </span>
                     )}
-                    {project.repoUrl && (
+                    {project.repoUrl && isSafeHttpUrl(project.repoUrl) ? (
                       <a
                         href={project.repoUrl}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-blue-300 hover:bg-zinc-700"
                       >
                         <GitBranch className="h-3 w-3" />
                         {project.defaultBranch || 'main'}
                         <ExternalLink className="h-3 w-3" />
                       </a>
-                    )}
+                    ) : project.repoUrl ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-zinc-400">
+                        <GitBranch className="h-3 w-3" />
+                        {project.defaultBranch || 'main'}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
 
@@ -294,6 +313,7 @@ export default function ProjectsPage({ companyId }: { companyId: string }) {
               <label className="col-span-2 text-xs text-zinc-400">
                 Git Repository URL
                 <input
+                  type="url"
                   value={form.repoUrl}
                   onChange={(e) => setForm({ ...form, repoUrl: e.target.value })}
                   placeholder="https://github.com/org/repo"

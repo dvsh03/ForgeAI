@@ -1,10 +1,27 @@
 const mongoose = require('mongoose');
 const express = require('express');
 const router = express.Router();
-const { HeartbeatRun, Agent, Company, Issue, BudgetIncident } = require('../models');
+const { WakeupQueue, HeartbeatRun, Agent, Company, Issue, BudgetIncident } = require('../models');
 const { runEventBus, executeHeartbeat } = require('../services/heartbeatEngine');
-const { enqueueWakeup } = require('../services/wakeupQueue');
 const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+
+function checkCompanyMember(req, res) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err) => {
+      if (settled) return;
+      settled = true;
+      res.removeListener('finish', onResponseEnd);
+      res.removeListener('close', onResponseEnd);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onResponseEnd = () => done();
+    res.once('finish', onResponseEnd);
+    res.once('close', onResponseEnd);
+    requireCompanyMember(req, res, done);
+  });
+}
 
 router.use(authenticateJWT);
 
@@ -18,9 +35,7 @@ router.get('/', async (req, res) => {
     const filter = {};
     if (companyId) {
       req.companyId = companyId;
-      await new Promise((resolve, reject) => {
-        requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
-      });
+      await checkCompanyMember(req, res);
       if (res.headersSent) return;
       filter.companyId = req.company._id;
     } else {
@@ -55,20 +70,23 @@ router.get('/', async (req, res) => {
 router.get('/:id/stream', async (req, res) => {
   const { id } = req.params;
 
-  // Send historical logs from DB if run already exists or was started earlier
   let run = null;
-  if (mongoose.Types.ObjectId.isValid(id)) {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid run ID format' });
+    }
     run = await HeartbeatRun.findById(id);
     if (!run) {
       return res.status(404).json({ error: 'Run not found' });
     }
     req.companyId = run.companyId;
-    await new Promise((resolve, reject) => {
-      requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
-    });
+    await checkCompanyMember(req, res);
     if (res.headersSent) return;
-  } else {
-    return res.status(400).json({ error: 'Invalid run ID format' });
+  } catch (err) {
+    if (!res.headersSent) {
+      return res.status(500).json({ error: 'Failed to open run stream', details: err.message });
+    }
+    return;
   }
 
   // Set mandatory SSE headers
@@ -79,46 +97,55 @@ router.get('/:id/stream', async (req, res) => {
     'X-Accel-Buffering': 'no', // Disables proxy buffering on Render / Nginx
   });
 
-  // Keep-alive heartbeat comment every 15s
   const keepAliveInterval = setInterval(() => {
-    res.write(': keep-alive\n\n');
+    if (!res.writableEnded) {
+      res.write(': keep-alive\n\n');
+    }
   }, 15000);
+
+  const safeWrite = (chunk) => {
+    if (!res.writableEnded) {
+      res.write(chunk);
+    }
+  };
 
   if (run) {
     if (run.logs && run.logs.length > 0) {
       for (const log of run.logs) {
-        res.write(`event: log\ndata: ${JSON.stringify(log)}\n\n`);
+        safeWrite(`event: log\ndata: ${JSON.stringify(log)}\n\n`);
       }
     }
     if (run.status !== 'running') {
-      res.write(`event: usage\ndata: ${JSON.stringify({
+      safeWrite(`event: usage\ndata: ${JSON.stringify({
         inputTokens: run.inputTokens,
         outputTokens: run.outputTokens,
         costMicrocents: run.costMicrocents
       })}\n\n`);
-      res.write(`event: done\ndata: ${JSON.stringify({ status: run.status })}\n\n`);
+      safeWrite(`event: done\ndata: ${JSON.stringify({ status: run.status })}\n\n`);
       clearInterval(keepAliveInterval);
-      return res.end();
+      if (!res.writableEnded) res.end();
+      return;
     }
   }
 
-  // Subscribe to live run event bus
   const eventHandler = ({ event, data }) => {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    safeWrite(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     if (event === 'done') {
-      clearInterval(keepAliveInterval);
-      runEventBus.removeListener(`run:${id}`, eventHandler);
-      res.end();
+      cleanup();
+      if (!res.writableEnded) res.end();
     }
+  };
+
+  const cleanup = () => {
+    clearInterval(keepAliveInterval);
+    runEventBus.removeListener(`run:${id}`, eventHandler);
   };
 
   runEventBus.on(`run:${id}`, eventHandler);
 
-  // Clean up listener when client disconnects
-  req.on('close', () => {
-    clearInterval(keepAliveInterval);
-    runEventBus.removeListener(`run:${id}`, eventHandler);
-  });
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 });
 
 /**
@@ -139,9 +166,7 @@ router.get('/:id', async (req, res) => {
     }
 
     req.companyId = run.companyId;
-    await new Promise((resolve, reject) => {
-      requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
-    });
+    await checkCompanyMember(req, res);
     if (res.headersSent) return;
 
     run.issueId = run.targetIssueId;
@@ -158,7 +183,7 @@ router.get('/:id', async (req, res) => {
  */
 router.post('/agents/:id/invoke', async (req, res) => {
   const { id } = req.params;
-  const { issueId } = req.body;
+  const { issueId } = req.body || {};
 
   try {
     if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -170,16 +195,15 @@ router.post('/agents/:id/invoke', async (req, res) => {
     }
 
     req.companyId = agent.companyId;
-    await new Promise((resolve, reject) => {
-      requireCompanyMember(req, res, (err) => (err ? reject(err) : resolve()));
-    });
+    await checkCompanyMember(req, res);
     if (res.headersSent) return;
 
     if (agent.status === 'paused' || agent.status === 'terminated') {
       return res.status(409).json({ error: 'This agent cannot be invoked in its current status' });
     }
 
-    const budgetLimitMicrocents = (agent.budgetMonthlyCents || 100) * 10000;
+    const monthlyCents = agent.budgetMonthlyCents ?? 100;
+    const budgetLimitMicrocents = monthlyCents * 10000;
     if ((agent.spentMonthlyMicrocents || 0) >= budgetLimitMicrocents) {
       agent.status = 'budget_stopped';
       await agent.save();
@@ -191,7 +215,7 @@ router.post('/agents/:id/invoke', async (req, res) => {
             companyId: agent.companyId,
             threshold: 100,
             spentMonthlyMicrocents: agent.spentMonthlyMicrocents || 0,
-            budgetMonthlyCents: agent.budgetMonthlyCents || 100,
+            budgetMonthlyCents: monthlyCents,
           },
         },
         { upsert: true }
@@ -211,13 +235,14 @@ router.post('/agents/:id/invoke', async (req, res) => {
       validIssueId = targetIssue._id;
     }
 
-    // Enqueue manual wakeup
-    const { wakeup } = await enqueueWakeup({
+    // Create wakeup record directly without scheduling duplicate queue drain
+    const wakeup = await WakeupQueue.create({
       companyId: agent.companyId,
       agentId: agent._id,
       triggerType: 'manual',
       targetIssueId: validIssueId,
-      payload: validIssueId ? { issueId: validIssueId } : {}
+      status: 'queued',
+      payload: validIssueId ? { issueId: validIssueId } : {},
     });
 
     const run = await HeartbeatRun.create({

@@ -1,7 +1,7 @@
 const CustomTool = require('../models/CustomTool');
 const { AGENT_TOOLS } = require('../adapters/toolsSchema');
 const { getDecryptedSecret } = require('./vault');
-const { validateExternalUrl, safeExternalFetch } = require('../utils/ssrfGuard');
+const { validateExternalUrl, safeExternalFetch, readBoundedText, redactSecretsFromText } = require('../utils/ssrfGuard');
 
 const MAX_RESPONSE_CHARS = 8000;
 const EXTERNAL_TOOL_TIMEOUT_MS = 10000;
@@ -141,14 +141,18 @@ async function executeCustomTool({ tool, args = {}, companyId, onLog = () => {} 
 
     onLog('SYSTEM', `Calling external ${tool.kind} tool "${tool.name}" -> ${method} ${targetUrl.split('?')[0]}`);
 
-    const response = await safeExternalFetch(targetUrl, {
-      method,
-      headers,
-      ...(body !== undefined ? { body } : {}),
-      signal: controller.signal,
-    });
+    const response = await safeExternalFetch(
+      targetUrl,
+      {
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: controller.signal,
+      },
+      { sensitiveHeaders: [tool.authHeaderName || 'Authorization'] }
+    );
 
-    const text = await response.text();
+    const text = await readBoundedText(response, 256 * 1024);
     let parsedBody = text;
     try {
       parsedBody = text ? JSON.parse(text) : {};
@@ -210,20 +214,24 @@ async function discoverMcpTools({
   const timeoutId = setTimeout(() => controller.abort(), EXTERNAL_TOOL_TIMEOUT_MS);
 
   try {
-    const response = await safeExternalFetch(safeUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/list',
-        params: {},
-      }),
-      signal: controller.signal,
-    });
+    const response = await safeExternalFetch(
+      safeUrl,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/list',
+          params: {},
+        }),
+        signal: controller.signal,
+      },
+      { sensitiveHeaders: [authHeaderName || 'Authorization'] }
+    );
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
+      const errText = redactSecretsFromText(await readBoundedText(response, 16 * 1024).catch(() => '')).slice(0, 240);
       throw new Error(`MCP discovery failed (${response.status}): ${errText}`);
     }
 

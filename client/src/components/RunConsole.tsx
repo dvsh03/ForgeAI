@@ -215,6 +215,15 @@ export default function RunConsole({
           signal: controller.signal,
         });
 
+        if (res.status === 401 && token) {
+          aborted = true;
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          localStorage.removeItem('activeCompanyId');
+          window.dispatchEvent(new Event('auth:logout'));
+          return;
+        }
+
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('text/event-stream')) {
           throw new Error(`SSE stream unavailable (HTTP ${res.status})`);
@@ -311,9 +320,11 @@ export default function RunConsole({
         }
       } catch {
         if (aborted) return;
-        // Offline / preview mode fallback: rely on snapshot from apiGet('/api/runs/:id')
-        setStreamStatus((curr) =>
-          curr === 'connecting' ? 'completed' : 'failed',
+        const snapshotStatus = runQuery.data?.status;
+        setStreamStatus(
+          !token || snapshotStatus === 'completed' || snapshotStatus === 'succeeded'
+            ? 'completed'
+            : 'failed',
         );
       }
     }
@@ -341,9 +352,15 @@ export default function RunConsole({
           `[${new Date(l.ts).toLocaleTimeString()}] [${l.level}] ${l.message}`,
       )
       .join('\n');
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        },
+        () => {},
+      );
+    }
   }, [logs]);
 
   if (!runId) return null;

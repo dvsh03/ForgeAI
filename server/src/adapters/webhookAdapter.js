@@ -41,7 +41,17 @@ async function callWebhook({ webhookUrl, secretKey, payload }) {
       throw new Error(`Webhook HTTP Error (${response.status}): ${errText}`);
     }
 
-    const data = await response.json();
+    let data = {};
+    if (typeof response.text === 'function') {
+      const rawText = await response.text().catch(() => '');
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { message: rawText };
+      }
+    } else if (typeof response.json === 'function') {
+      data = await response.json().catch(() => ({}));
+    }
 
     return {
       content: data.content || data.message || '',

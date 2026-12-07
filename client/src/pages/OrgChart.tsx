@@ -137,7 +137,8 @@ export default function OrgChart({ companyId }: { companyId: string }) {
     }
   };
 
-  const roots = agents.filter((agent) => !agent.reportsTo);
+  const agentIds = new Set(agents.map((a) => a._id));
+  const roots = agents.filter((agent) => !agent.reportsTo || !agentIds.has(agent.reportsTo));
 
   return (
     <div className="h-full overflow-auto bg-zinc-950 p-6">
@@ -202,6 +203,7 @@ export default function OrgChart({ companyId }: { companyId: string }) {
           onUpdated={(updated) => {
             setSelected(updated);
             setAgents((current) => current.map((item) => item._id === updated._id ? updated : item));
+            void queryClient.invalidateQueries({ queryKey: ['agents', companyId] });
           }}
           onRequestDelete={(target) => {
             setDeleteError('');
@@ -384,14 +386,19 @@ function OrgBranch({
   onSelect,
   onAction,
   onDelete,
+  visited = new Set<string>(),
 }: {
   agent: Agent;
   agents: Agent[];
   onSelect: (agent: Agent) => void;
   onAction: (agent: Agent, action: 'pause' | 'resume' | 'invoke') => Promise<void>;
   onDelete: (agent: Agent) => void;
+  visited?: Set<string>;
 }) {
-  const children = agents.filter((item) => item.reportsTo === agent._id);
+  if (visited.has(agent._id)) return null;
+  const nextVisited = new Set(visited);
+  nextVisited.add(agent._id);
+  const children = agents.filter((item) => item.reportsTo === agent._id && !nextVisited.has(item._id));
   const limit = agent.budgetMonthlyCents * 10000;
   const percent = limit ? Math.min(100, (agent.spentMonthlyMicrocents / limit) * 100) : 0;
   const statusStyles: Record<Agent['status'], string> = {
@@ -434,7 +441,7 @@ function OrgBranch({
           <div className="flex gap-8 border-t border-zinc-700 pt-8">
             {children.map((child) => (
               <div key={child._id} className="relative before:absolute before:-top-8 before:left-1/2 before:h-8 before:w-px before:bg-zinc-700">
-                <OrgBranch agent={child} agents={agents} onSelect={onSelect} onAction={onAction} onDelete={onDelete} />
+                <OrgBranch agent={child} agents={agents} onSelect={onSelect} onAction={onAction} onDelete={onDelete} visited={nextVisited} />
               </div>
             ))}
           </div>

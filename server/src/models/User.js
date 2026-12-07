@@ -40,6 +40,15 @@ const userSchema = new mongoose.Schema(
       type: Date,
       select: false,
     },
+    resetPasswordAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
     loginOtpHash: {
       type: String,
       select: false,
@@ -81,12 +90,16 @@ userSchema.methods.createPasswordResetToken = function (ttlMs = 15 * 60 * 1000) 
   const rawToken = String(crypto.randomInt(100000, 1000000));
   this.resetPasswordTokenHash = hashResetToken(rawToken);
   this.resetPasswordExpiresAt = new Date(Date.now() + ttlMs);
+  this.resetPasswordAttempts = 0;
   return rawToken;
 };
 
 // Verify a candidate reset token in constant time and ensure it has not expired
 userSchema.methods.verifyPasswordResetToken = function (candidateToken) {
   if (!candidateToken || !this.resetPasswordTokenHash || !this.resetPasswordExpiresAt) {
+    return false;
+  }
+  if ((this.resetPasswordAttempts || 0) >= 5) {
     return false;
   }
   if (new Date(this.resetPasswordExpiresAt).getTime() <= Date.now()) {
@@ -140,6 +153,7 @@ userSchema.methods.generateAuthToken = function () {
       id: this._id.toString(),
       email: this.email,
       name: this.name,
+      tokenVersion: this.tokenVersion || 0,
     },
     secret,
     { expiresIn }
@@ -152,6 +166,7 @@ userSchema.methods.toJSON = function () {
   delete obj.password;
   delete obj.resetPasswordTokenHash;
   delete obj.resetPasswordExpiresAt;
+  delete obj.resetPasswordAttempts;
   delete obj.loginOtpHash;
   delete obj.loginOtpExpiresAt;
   delete obj.loginOtpAttempts;

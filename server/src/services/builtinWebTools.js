@@ -1,4 +1,4 @@
-const { validateExternalUrl, safeExternalFetch } = require('../utils/ssrfGuard');
+const { validateExternalUrl, safeExternalFetch, readBoundedText } = require('../utils/ssrfGuard');
 
 const WIKI_USER_AGENT = 'ForgeAI/1.0 (https://forge-ai-five-lac.vercel.app)';
 const WEB_TOOL_TIMEOUT_MS = 10000;
@@ -92,7 +92,7 @@ async function executeFetchPublicUrl({ url } = {}) {
       signal: controller.signal,
     });
     const contentType = res.headers.get('content-type') || 'text/plain';
-    const rawText = await res.text();
+    const rawText = await readBoundedText(res, 256 * 1024);
 
     if (!res.ok) {
       return {

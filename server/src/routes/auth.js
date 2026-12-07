@@ -389,10 +389,18 @@ router.post('/reset-password', authRateLimiter, async (req, res) => {
 
     const user = await findUserByEmail(
       normalizedEmail,
-      '+password +resetPasswordTokenHash +resetPasswordExpiresAt'
+      '+password +resetPasswordTokenHash +resetPasswordExpiresAt +resetPasswordAttempts'
     );
 
     if (!user || !user.verifyPasswordResetToken(submittedToken)) {
+      if (user && user.resetPasswordTokenHash) {
+        user.resetPasswordAttempts = (user.resetPasswordAttempts || 0) + 1;
+        if (user.resetPasswordAttempts >= 5) {
+          user.resetPasswordTokenHash = undefined;
+          user.resetPasswordExpiresAt = undefined;
+        }
+        await user.save({ validateBeforeSave: false });
+      }
       return res.status(400).json({
         error: 'Invalid or expired reset code. Please request a new one.',
       });
@@ -401,6 +409,8 @@ router.post('/reset-password', authRateLimiter, async (req, res) => {
     user.password = nextPassword;
     user.resetPasswordTokenHash = undefined;
     user.resetPasswordExpiresAt = undefined;
+    user.resetPasswordAttempts = 0;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     const token = user.generateAuthToken();

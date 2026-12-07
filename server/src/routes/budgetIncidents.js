@@ -2,7 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const BudgetIncident = require('../models/BudgetIncident');
 const Agent = require('../models/Agent');
-const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+const { authenticateJWT, requireCompanyMember, requireCompanyAdmin } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
 
 const router = express.Router();
@@ -26,9 +26,9 @@ const loadIncident = async (req, res, next) => {
 router.use(authenticateJWT);
 router.use('/:incidentId', loadIncident, requireCompanyMember);
 
-router.post('/:incidentId/resolve', async (req, res) => {
+router.post('/:incidentId/resolve', requireCompanyAdmin, async (req, res) => {
   try {
-    const { newBudgetMonthlyCents, resolutionNote = '' } = req.body;
+    const { newBudgetMonthlyCents, resolutionNote = '' } = req.body || {};
     if (!Number.isFinite(newBudgetMonthlyCents) || newBudgetMonthlyCents < 0) {
       return res.status(400).json({ error: 'New monthly budget must be a non-negative number of cents' });
     }
@@ -48,16 +48,27 @@ router.post('/:incidentId/resolve', async (req, res) => {
     });
     if (!agent) return res.status(404).json({ error: 'Budget incident agent not found' });
 
+    const claimedIncident = await BudgetIncident.findOneAndUpdate(
+      { _id: req.incident._id, status: 'open' },
+      {
+        $set: {
+          budgetMonthlyCents: newBudgetMonthlyCents,
+          status: 'resolved',
+          resolutionNote: resolutionNote.trim(),
+          resolvedByUserId: req.user._id,
+          resolvedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+    if (!claimedIncident) {
+      return res.status(409).json({ error: 'Budget incident has already been resolved' });
+    }
+    req.incident = claimedIncident;
+
     agent.budgetMonthlyCents = newBudgetMonthlyCents;
     if (agent.status === 'budget_stopped') agent.status = 'idle';
     await agent.save();
-
-    req.incident.budgetMonthlyCents = newBudgetMonthlyCents;
-    req.incident.status = 'resolved';
-    req.incident.resolutionNote = resolutionNote.trim();
-    req.incident.resolvedByUserId = req.user._id;
-    req.incident.resolvedAt = new Date();
-    await req.incident.save();
 
     await recordActivity({
       companyId: req.incident.companyId,

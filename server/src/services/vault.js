@@ -242,7 +242,19 @@ const scrubSensitiveData = (obj) => {
     return obj.map(scrubSensitiveData);
   }
 
-  const sensitiveKeyPatterns = [/password/i, /secret/i, /encrypted/i, /authtag/i, /^iv$/i, /token/i, /api_?key/i];
+  const sensitiveKeyPatterns = [
+    /password/i,
+    /secret/i,
+    /encrypted/i,
+    /authtag/i,
+    /^iv$/i,
+    /token/i,
+    /api_?key/i,
+    /authorization/i,
+    /credential/i,
+    /private_?key/i,
+    /bearer/i,
+  ];
   const scrubbed = {};
 
   for (const [k, v] of Object.entries(obj)) {

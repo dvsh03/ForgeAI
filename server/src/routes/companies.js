@@ -10,6 +10,14 @@ const ActivityLog = require('../models/ActivityLog');
 const Approval = require('../models/Approval');
 const BudgetIncident = require('../models/BudgetIncident');
 const CostEvent = require('../models/CostEvent');
+const CompanySecret = require('../models/CompanySecret');
+const AgentApiKey = require('../models/AgentApiKey');
+const Project = require('../models/Project');
+const Skill = require('../models/Skill');
+const Routine = require('../models/Routine');
+const CustomTool = require('../models/CustomTool');
+const HeartbeatRun = require('../models/HeartbeatRun');
+const WakeupQueue = require('../models/WakeupQueue');
 const User = require('../models/User');
 const {
   authenticateJWT,
@@ -58,12 +66,15 @@ router.get('/', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
-    const { name, description, issuePrefix, budgetMonthlyCents, requireHireApproval } = req.body;
+    const { name, description, issuePrefix, budgetMonthlyCents, requireHireApproval } = req.body || {};
 
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Company name is required' });
     }
 
+    if (issuePrefix !== undefined && typeof issuePrefix !== 'string') {
+      return res.status(400).json({ error: 'Issue prefix must be a string' });
+    }
     const prefix = (issuePrefix || 'PAP').trim().toUpperCase();
     if (!/^[A-Z0-9]{2,6}$/.test(prefix)) {
       return res.status(400).json({
@@ -73,7 +84,7 @@ router.post('/', async (req, res) => {
 
     const company = new Company({
       name: name.trim(),
-      description: description ? description.trim() : '',
+      description: typeof description === 'string' ? description.trim() : '',
       issuePrefix: prefix,
       budgetMonthlyCents: typeof budgetMonthlyCents === 'number' ? budgetMonthlyCents : 10000,
       requireHireApproval: Boolean(requireHireApproval),
@@ -161,19 +172,26 @@ router.get('/:cid/events/stream', requireCompanyMember, (req, res) => {
   res.write(`event: connected\ndata: ${JSON.stringify({ companyId: companyIdStr })}\n\n`);
 
   const keepAlive = setInterval(() => {
-    res.write(': keep-alive\n\n');
+    if (!res.writableEnded) {
+      res.write(': keep-alive\n\n');
+    }
   }, 15000);
 
   const eventHandler = ({ event, data }) => {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (!res.writableEnded) {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    }
   };
 
   runEventBus.on(`company:${companyIdStr}`, eventHandler);
 
-  req.on('close', () => {
+  const cleanup = () => {
     clearInterval(keepAlive);
     runEventBus.removeListener(`company:${companyIdStr}`, eventHandler);
-  });
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 });
 
 /**
@@ -418,7 +436,7 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
       webhookUrl = '',
       budgetMonthlyCents = 250,
       reportsTo = null,
-    } = req.body;
+    } = req.body || {};
 
     if (typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Agent name is required' });
@@ -434,6 +452,9 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
     }
 
     if (reportsTo) {
+      if (!mongoose.Types.ObjectId.isValid(reportsTo)) {
+        return res.status(400).json({ error: 'Invalid manager agent ID format' });
+      }
       const manager = await Agent.findOne({ _id: reportsTo, companyId: req.company._id });
       if (!manager) {
         return res.status(400).json({ error: 'Manager must belong to this company' });
@@ -443,9 +464,15 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
     const cleanBaseUrl = typeof baseUrl === 'string' ? baseUrl.trim() : '';
     const cleanSecretKey = typeof secretKeyName === 'string' ? secretKeyName.trim().toUpperCase() : '';
     const cleanWebhookUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+    if (cleanBaseUrl && !/^https?:\/\//i.test(cleanBaseUrl)) {
+      return res.status(400).json({ error: 'Base URL must start with http:// or https://' });
+    }
+    if (cleanWebhookUrl && !/^https?:\/\//i.test(cleanWebhookUrl)) {
+      return res.status(400).json({ error: 'Webhook URL must start with http:// or https://' });
+    }
 
     const existingAgentsCount = await Agent.countDocuments({ companyId: req.company._id });
-    if (req.company.requireHireApproval && existingAgentsCount > 0 && req.body.bypassApproval !== true) {
+    if (req.company.requireHireApproval && existingAgentsCount > 0) {
       const requester = reportsTo
         ? { _id: reportsTo }
         : await Agent.findOne({ companyId: req.company._id }).sort({ createdAt: 1 }).select('_id');
@@ -569,10 +596,20 @@ router.post('/:cid/agents', requireCompanyMember, async (req, res) => {
 router.patch('/:cid', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
   try {
     const updates = {};
-    const { name, description, budgetMonthlyCents, requireHireApproval } = req.body;
+    const { name, description, budgetMonthlyCents, requireHireApproval } = req.body || {};
 
-    if (name !== undefined) updates.name = name.trim();
-    if (description !== undefined) updates.description = description.trim();
+    if (name !== undefined) {
+      if (typeof name !== 'string' || !name.trim()) {
+        return res.status(400).json({ error: 'Company name must be a non-empty string' });
+      }
+      updates.name = name.trim();
+    }
+    if (description !== undefined) {
+      if (typeof description !== 'string') {
+        return res.status(400).json({ error: 'Description must be a string' });
+      }
+      updates.description = description.trim();
+    }
     if (budgetMonthlyCents !== undefined) {
       if (typeof budgetMonthlyCents !== 'number' || budgetMonthlyCents < 0) {
         return res.status(400).json({ error: 'Budget monthly cents must be a positive number' });
@@ -721,11 +758,23 @@ router.delete('/:cid', requireCompanyMember, async (req, res) => {
 
     const companyId = req.company._id;
 
-    // Clean up associated records
+    // Clean up all associated workspace records
     await Promise.all([
       Company.findByIdAndDelete(companyId),
       Agent.deleteMany({ companyId }),
       AgentConfigRevision.deleteMany({ companyId }),
+      AgentApiKey.deleteMany({ companyId }),
+      CompanySecret.deleteMany({ companyId }),
+      Project.deleteMany({ companyId }),
+      Skill.deleteMany({ companyId }),
+      Routine.deleteMany({ companyId }),
+      CustomTool.deleteMany({ companyId }),
+      Approval.deleteMany({ companyId }),
+      BudgetIncident.deleteMany({ companyId }),
+      CostEvent.deleteMany({ companyId }),
+      HeartbeatRun.deleteMany({ companyId }),
+      WakeupQueue.deleteMany({ companyId }),
+      ActivityLog.deleteMany({ companyId }),
       Goal.deleteMany({ companyId }),
       Issue.deleteMany({ companyId }),
       IssueComment.deleteMany({ companyId }),
@@ -740,9 +789,9 @@ router.delete('/:cid', requireCompanyMember, async (req, res) => {
 /**
  * @route   POST /api/companies/:cid/seed-demo
  * @desc    Seeds a 4-agent startup org (CEO, CTO, Senior Engineer, Growth Marketer), 2 Goals, and 3 starter Issues
- * @access  Private (Company Member)
+ * @access  Private (Admin / Owner)
  */
-router.post('/:cid/seed-demo', requireCompanyMember, async (req, res) => {
+router.post('/:cid/seed-demo', requireCompanyMember, requireCompanyAdmin, async (req, res) => {
   try {
     const company = req.company;
     const companyId = company._id;
@@ -987,20 +1036,29 @@ router.get('/:cid/export', requireCompanyMember, async (req, res) => {
  */
 router.post('/import', async (req, res) => {
   try {
-    const importData = req.body;
+    const importData = req.body || {};
 
-    if (!importData || !importData.company || !importData.company.name) {
-      return res.status(400).json({ error: 'Invalid import file format: missing company object' });
+    if (!importData || !importData.company || typeof importData.company.name !== 'string' || !importData.company.name.trim()) {
+      return res.status(400).json({ error: 'Invalid import file format: missing company name' });
     }
 
-    const { company: sourceCompany, agents = [], goals = [], issues = [], comments = [] } = importData;
+    const { company: sourceCompany, agents = [], goals = [], issues = [] } = importData;
+    if (!Array.isArray(agents) || !Array.isArray(goals) || !Array.isArray(issues)) {
+      return res.status(400).json({ error: 'Invalid import file format: agents, goals, and issues must be arrays' });
+    }
+
+    const cleanPrefix = typeof sourceCompany.issuePrefix === 'string' && /^[A-Za-z0-9]{2,6}$/.test(sourceCompany.issuePrefix.trim())
+      ? sourceCompany.issuePrefix.trim().toUpperCase()
+      : 'IMP';
 
     // Create new Company for the importing user
     const newCompany = await Company.create({
-      name: `${sourceCompany.name} (Imported)`,
-      description: sourceCompany.description || '',
-      issuePrefix: sourceCompany.issuePrefix || 'IMP',
-      budgetMonthlyCents: sourceCompany.budgetMonthlyCents || 10000,
+      name: `${sourceCompany.name.trim()} (Imported)`,
+      description: typeof sourceCompany.description === 'string' ? sourceCompany.description : '',
+      issuePrefix: cleanPrefix,
+      budgetMonthlyCents: typeof sourceCompany.budgetMonthlyCents === 'number' && sourceCompany.budgetMonthlyCents >= 0
+        ? sourceCompany.budgetMonthlyCents
+        : 10000,
       requireHireApproval: Boolean(sourceCompany.requireHireApproval),
       ownerUserId: req.user._id,
       members: [{ userId: req.user._id, role: 'owner' }],
@@ -1011,32 +1069,36 @@ router.post('/import', async (req, res) => {
 
     // 1. Import Agents & map old _id -> new _id
     for (const a of agents) {
+      if (!a || typeof a !== 'object' || typeof a.name !== 'string' || !a.name.trim()) continue;
       const created = await Agent.create({
         companyId,
-        name: a.name,
-        role: a.role,
-        avatar: a.avatar || '',
+        name: a.name.trim(),
+        role: typeof a.role === 'string' && a.role.trim() ? a.role.trim() : 'general',
+        avatar: typeof a.avatar === 'string' ? a.avatar : '',
         reportsTo: null, // will link in second pass
-        adapter: a.adapter || 'groq_llm',
-        model: a.model || 'llama-3.3-70b-versatile',
-        instructionsMarkdown: a.instructionsMarkdown || '',
-        budgetMonthlyCents: a.budgetMonthlyCents || 2500,
+        adapter: ['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(a.adapter)
+          ? a.adapter
+          : 'groq_llm',
+        model: typeof a.model === 'string' && a.model.trim() ? a.model.trim() : 'llama-3.3-70b-versatile',
+        instructionsMarkdown: typeof a.instructionsMarkdown === 'string' ? a.instructionsMarkdown : '',
+        budgetMonthlyCents: typeof a.budgetMonthlyCents === 'number' && a.budgetMonthlyCents >= 0 ? a.budgetMonthlyCents : 2500,
         status: 'idle',
       });
-      idMap.set(a._id.toString(), created._id);
+      if (a._id) idMap.set(String(a._id), created._id);
     }
 
     // Link reportsTo for Org Chart hierarchy
     for (const a of agents) {
-      if (a.reportsTo && idMap.has(a.reportsTo.toString())) {
-        const newAgentId = idMap.get(a._id.toString());
-        const newReportsTo = idMap.get(a.reportsTo.toString());
+      if (a && a._id && a.reportsTo && idMap.has(String(a._id)) && idMap.has(String(a.reportsTo))) {
+        const newAgentId = idMap.get(String(a._id));
+        const newReportsTo = idMap.get(String(a.reportsTo));
         await Agent.findByIdAndUpdate(newAgentId, { reportsTo: newReportsTo });
       }
     }
 
     // 2. Import Goals
     for (const g of goals) {
+      if (!g || typeof g !== 'object' || typeof g.title !== 'string' || !g.title.trim()) continue;
       let targetDateVal = null;
       if (g.targetDate && (typeof g.targetDate === 'string' || g.targetDate instanceof Date)) {
         const parsed = new Date(g.targetDate);
@@ -1045,39 +1107,40 @@ router.post('/import', async (req, res) => {
 
       const created = await Goal.create({
         companyId,
-        title: g.title,
-        description: g.description || '',
-        status: g.status || 'active',
+        title: g.title.trim(),
+        description: typeof g.description === 'string' ? g.description : '',
+        status: ['active', 'completed', 'archived'].includes(g.status) ? g.status : 'active',
         targetDate: targetDateVal,
         createdByUserId: req.user._id,
       });
-      idMap.set(g._id.toString(), created._id);
+      if (g._id) idMap.set(String(g._id), created._id);
     }
 
     // 3. Import Issues
     let maxIssueNumber = 0;
     for (const iss of issues) {
-      const issueNum = iss.issueNumber || 1;
+      if (!iss || typeof iss !== 'object' || typeof iss.title !== 'string' || !iss.title.trim()) continue;
+      const issueNum = Number.isInteger(iss.issueNumber) && iss.issueNumber > 0 ? iss.issueNumber : maxIssueNumber + 1;
       if (issueNum > maxIssueNumber) maxIssueNumber = issueNum;
 
       const created = await Issue.create({
         companyId,
-        goalId: iss.goalId && idMap.has(iss.goalId.toString()) ? idMap.get(iss.goalId.toString()) : null,
+        goalId: iss.goalId && idMap.has(String(iss.goalId)) ? idMap.get(String(iss.goalId)) : null,
         issueNumber: issueNum,
         issueKey: `${newCompany.issuePrefix}-${issueNum}`,
-        title: iss.title,
-        description: iss.description || '',
-        status: iss.status || 'backlog',
-        priority: iss.priority || 'medium',
+        title: iss.title.trim(),
+        description: typeof iss.description === 'string' ? iss.description : '',
+        status: ['backlog', 'todo', 'in_progress', 'in_review', 'done'].includes(iss.status) ? iss.status : 'backlog',
+        priority: ['low', 'medium', 'high', 'urgent'].includes(iss.priority) ? iss.priority : 'medium',
         assigneeAgentId:
-          iss.assigneeAgentId && idMap.has(iss.assigneeAgentId.toString())
-            ? idMap.get(iss.assigneeAgentId.toString())
+          iss.assigneeAgentId && idMap.has(String(iss.assigneeAgentId))
+            ? idMap.get(String(iss.assigneeAgentId))
             : null,
         creatorUserId: req.user._id,
-        acceptanceCriteria: iss.acceptanceCriteria || [],
-        deliverables: iss.deliverables || [],
+        acceptanceCriteria: Array.isArray(iss.acceptanceCriteria) ? iss.acceptanceCriteria : [],
+        deliverables: Array.isArray(iss.deliverables) ? iss.deliverables : [],
       });
-      idMap.set(iss._id.toString(), created._id);
+      if (iss._id) idMap.set(String(iss._id), created._id);
     }
 
     // Update issueCounter to maxIssueNumber

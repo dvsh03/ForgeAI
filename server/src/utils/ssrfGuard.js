@@ -26,23 +26,87 @@ function isPrivateIPv4(ip) {
   return false;
 }
 
-function isPrivateIp(ip) {
-  const normalized = String(ip || '').trim().toLowerCase();
-  if (!normalized) return true;
+function hexGroupsToIPv4(highHex, lowHex) {
+  const hi = parseInt(highHex, 16);
+  const lo = parseInt(lowHex, 16);
+  if (!Number.isInteger(hi) || !Number.isInteger(lo) || hi < 0 || hi > 0xffff || lo < 0 || lo > 0xffff) {
+    return null;
+  }
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
 
-  if (net.isIPv4(normalized)) {
-    return isPrivateIPv4(normalized);
+function expandIPv6Groups(addr) {
+  const withoutZone = addr.split('%')[0];
+  const halves = withoutZone.split('::');
+  if (halves.length > 2) return null;
+
+  const parseSide = (side) => {
+    if (!side) return [];
+    const parts = side.split(':');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) return null;
+      if (part.includes('.')) {
+        if (i !== parts.length - 1 || !net.isIPv4(part)) return null;
+        const octets = part.split('.').map(Number);
+        out.push(((octets[0] << 8) | octets[1]).toString(16).padStart(4, '0'));
+        out.push(((octets[2] << 8) | octets[3]).toString(16).padStart(4, '0'));
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+        out.push(part.toLowerCase().padStart(4, '0'));
+      }
+    }
+    return out;
+  };
+
+  const left = parseSide(halves[0]);
+  const right = halves.length === 2 ? parseSide(halves[1]) : [];
+  if (!left || !right) return null;
+
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
   }
 
-  if (net.isIPv6(normalized)) {
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
-      return true;
-    }
-    if (normalized.startsWith('::ffff:')) {
-      const mappedV4 = normalized.slice('::ffff:'.length);
-      if (net.isIPv4(mappedV4)) {
-        return isPrivateIPv4(mappedV4);
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill('0000'), ...right];
+}
+
+function isPrivateIp(ip) {
+  const raw = String(ip || '').trim().toLowerCase().split('%')[0];
+  if (!raw) return true;
+
+  if (net.isIPv4(raw)) {
+    return isPrivateIPv4(raw);
+  }
+
+  if (net.isIPv6(raw)) {
+    const groups = expandIPv6Groups(raw);
+    if (!groups) return true;
+
+    const joined = groups.join(':');
+    // Unspecified (::) or Loopback (::1)
+    if (joined === '0000:0000:0000:0000:0000:0000:0000:0000') return true;
+    if (joined === '0000:0000:0000:0000:0000:0000:0000:0001') return true;
+
+    const firstWord = parseInt(groups[0], 16);
+    // Unique local fc00::/7, Link-local fe80::/10, Multicast ff00::/8
+    if ((firstWord & 0xfe00) === 0xfc00) return true;
+    if ((firstWord & 0xffc0) === 0xfe80) return true;
+    if ((firstWord & 0xff00) === 0xff00) return true;
+
+    const isZeroPrefix6 = groups.slice(0, 6).every((g) => g === '0000');
+    const isV4Mapped = groups.slice(0, 5).every((g) => g === '0000') && groups[5] === 'ffff';
+    const isNat64 =
+      groups[0] === '0064' &&
+      groups[1] === 'ff9b' &&
+      groups.slice(2, 6).every((g) => g === '0000');
+
+    if (isV4Mapped || isZeroPrefix6 || isNat64) {
+      const embeddedV4 = hexGroupsToIPv4(groups[6], groups[7]);
+      if (!embeddedV4 || isPrivateIPv4(embeddedV4)) {
+        return true;
       }
     }
     return false;
@@ -92,18 +156,25 @@ async function validateExternalUrl(rawUrl, options = {}) {
       throw new Error(`Blocked private or loopback IP address: ${hostname}`);
     }
 
-    try {
-      const records = await dns.lookup(hostname, { all: true });
-      for (const rec of records) {
-        if (rec && rec.address && isPrivateIp(rec.address)) {
-          throw new Error(`Endpoint hostname resolves to blocked private IP: ${rec.address}`);
+    if (!net.isIP(hostname)) {
+      try {
+        const records = await dns.lookup(hostname, { all: true });
+        if (!Array.isArray(records) || records.length === 0) {
+          throw new Error(`DNS resolution failed for external endpoint: ${hostname}`);
+        }
+        for (const rec of records) {
+          if (rec && rec.address && isPrivateIp(rec.address)) {
+            throw new Error(`Endpoint hostname resolves to blocked private IP: ${rec.address}`);
+          }
+        }
+      } catch (dnsErr) {
+        if (dnsErr && /blocked private/i.test(dnsErr.message)) {
+          throw dnsErr;
+        }
+        if (process.env.NODE_ENV !== 'test') {
+          throw new Error(`DNS resolution failed for external endpoint: ${hostname}`);
         }
       }
-    } catch (dnsErr) {
-      if (dnsErr && /blocked private/i.test(dnsErr.message)) {
-        throw dnsErr;
-      }
-      // Allow offline/mocked DNS environments when hostname itself already passed static checks
     }
   }
 
@@ -117,9 +188,18 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * stripping authorization headers if redirected to a different origin.
  */
 async function safeExternalFetch(rawUrl, fetchOptions = {}, ssrfOptions = {}) {
-  const { maxRedirects = 3, ...validateOpts } = ssrfOptions;
+  const { maxRedirects = 3, sensitiveHeaders = [], ...validateOpts } = ssrfOptions;
   let currentUrl = await validateExternalUrl(rawUrl, validateOpts);
   const initialOrigin = new URL(currentUrl).origin;
+  const blockedCrossOriginHeaders = new Set([
+    'authorization',
+    'proxy-authorization',
+    'x-api-key',
+    'x-goog-api-key',
+    'x-auth-token',
+    'cookie',
+    ...sensitiveHeaders.map((h) => String(h || '').trim().toLowerCase()).filter(Boolean),
+  ]);
 
   let currentMethod = (fetchOptions.method || 'GET').toUpperCase();
   let currentBody = fetchOptions.body;
@@ -149,14 +229,15 @@ async function safeExternalFetch(rawUrl, fetchOptions = {}, ssrfOptions = {}) {
     }
 
     const nextRawUrl = new URL(location, currentUrl).toString();
-    currentUrl = await validateExternalUrl(nextRawUrl, validateOpts);
+    // Never propagate allowLocalhost across redirect hops
+    currentUrl = await validateExternalUrl(nextRawUrl, { ...validateOpts, allowLocalhost: false });
 
     // Prevent credential leakage across cross-origin redirects
     if (currentHeaders && new URL(currentUrl).origin !== initialOrigin) {
       const sanitizedHeaders = {};
       for (const [k, v] of Object.entries(currentHeaders)) {
         const lower = k.toLowerCase();
-        if (lower === 'authorization' || lower === 'x-api-key' || lower === 'cookie') continue;
+        if (blockedCrossOriginHeaders.has(lower)) continue;
         sanitizedHeaders[k] = v;
       }
       currentHeaders = sanitizedHeaders;
@@ -171,8 +252,75 @@ async function safeExternalFetch(rawUrl, fetchOptions = {}, ssrfOptions = {}) {
   throw new Error('Redirect resolution failed');
 }
 
+/**
+ * Reads a fetch Response body up to `maxBytes` so large external payloads cannot exhaust memory.
+ * Falls back to `response.text()` in mocked environments without a ReadableStream body.
+ */
+async function readBoundedText(response, maxBytes = 512 * 1024) {
+  if (!response) return '';
+  const contentLenHeader =
+    response.headers && typeof response.headers.get === 'function'
+      ? Number(response.headers.get('content-length'))
+      : NaN;
+  if (Number.isFinite(contentLenHeader) && contentLenHeader > maxBytes * 4) {
+    // Still safely read up to maxBytes if streaming is available, otherwise cap after text()
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          const remaining = maxBytes - totalBytes;
+          if (remaining <= 0) break;
+          if (value.byteLength > remaining) {
+            chunks.push(value.subarray(0, remaining));
+            totalBytes += remaining;
+            break;
+          }
+          chunks.push(value);
+          totalBytes += value.byteLength;
+        }
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+  }
+
+  const fullText = await response.text();
+  return typeof fullText === 'string' && fullText.length > maxBytes
+    ? fullText.slice(0, maxBytes)
+    : fullText;
+}
+
+function redactSecretsFromText(rawText, extraSecrets = []) {
+  let clean = String(rawText || '');
+  for (const s of extraSecrets) {
+    if (s && typeof s === 'string' && s.length >= 4) {
+      clean = clean.split(s).join('[REDACTED]');
+    }
+  }
+  return clean
+    .replace(/(gsk_|AIzaSy|sk-ant-|sk-proj-|sk-or-|sk-|ghp_|xoxb-|fgk_)[A-Za-z0-9._-]+/gi, '[REDACTED]')
+    .replace(/(bearer\s+|token\s+|authorization:\s*)[A-Za-z0-9._+/=-]+/gi, '$1[REDACTED]')
+    .replace(/mongodb(\+srv)?:\/\/[^\s"'<>]+/gi, 'mongodb://[REDACTED]');
+}
+
 module.exports = {
   validateExternalUrl,
   safeExternalFetch,
+  readBoundedText,
+  redactSecretsFromText,
   isPrivateIp,
 };

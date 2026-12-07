@@ -12,7 +12,7 @@ const WakeupQueue = require('../models/WakeupQueue');
 const HeartbeatRun = require('../models/HeartbeatRun');
 const { executeHeartbeat } = require('../services/heartbeatEngine');
 const { isValidCronExpression } = require('../services/cronScheduler');
-const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+const { authenticateJWT, requireCompanyMember, requireCompanyAdmin } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
 
 const router = express.Router();
@@ -84,7 +84,7 @@ router.patch('/:agentId', async (req, res) => {
       skillIds,
       customToolIds,
       enableBuiltinWebTools,
-    } = req.body;
+    } = req.body || {};
 
     if (instructionsMarkdown !== undefined) {
       if (typeof instructionsMarkdown !== 'string' || instructionsMarkdown.length > 15000) {
@@ -134,7 +134,11 @@ router.patch('/:agentId', async (req, res) => {
       if (typeof webhookUrl !== 'string' || webhookUrl.length > 2000) {
         return res.status(400).json({ error: 'Webhook URL must be a string of at most 2000 characters' });
       }
-      updates.webhookUrl = webhookUrl.trim();
+      const trimmedWebhookUrl = webhookUrl.trim();
+      if (trimmedWebhookUrl && !/^https?:\/\//i.test(trimmedWebhookUrl)) {
+        return res.status(400).json({ error: 'Webhook URL must start with http:// or https://' });
+      }
+      updates.webhookUrl = trimmedWebhookUrl;
     }
     if (heartbeatCron !== undefined) {
       if (typeof heartbeatCron !== 'string' || heartbeatCron.length > 100) {
@@ -398,12 +402,13 @@ router.post('/:agentId/invoke', async (req, res) => {
       return res.status(409).json({ error: 'Agent monthly budget is exhausted' });
     }
 
+    const invokeBody = req.body || {};
     let targetIssueId = null;
-    if (req.body.issueId !== undefined && req.body.issueId !== null) {
-      if (!mongoose.Types.ObjectId.isValid(req.body.issueId)) {
+    if (invokeBody.issueId !== undefined && invokeBody.issueId !== null) {
+      if (!mongoose.Types.ObjectId.isValid(invokeBody.issueId)) {
         return res.status(400).json({ error: 'Invalid issue ID format' });
       }
-      const issue = await Issue.findOne({ _id: req.body.issueId, companyId: req.agent.companyId });
+      const issue = await Issue.findOne({ _id: invokeBody.issueId, companyId: req.agent.companyId });
       if (!issue) return res.status(404).json({ error: 'Issue not found in this company' });
       targetIssueId = issue._id;
     }
@@ -413,7 +418,8 @@ router.post('/:agentId/invoke', async (req, res) => {
       agentId: req.agent._id,
       triggerType: 'manual',
       targetIssueId,
-      payload: req.body.payload || {},
+      status: 'queued',
+      payload: invokeBody.payload || {},
     });
 
     const run = await HeartbeatRun.create({
@@ -484,11 +490,24 @@ router.get('/:agentId/api-keys', async (req, res) => {
   }
 });
 
-router.post('/:agentId/api-keys', async (req, res) => {
+const ALLOWED_API_KEY_SCOPES = new Set(['issues:read', 'issues:write', 'comments:write', 'mcp']);
+
+router.post('/:agentId/api-keys', requireCompanyAdmin, async (req, res) => {
   try {
-    const { label = 'External Agent Key', scopes } = req.body;
+    const { label = 'External Agent Key', scopes } = req.body || {};
     if (typeof label !== 'string' || !label.trim() || label.trim().length > 100) {
       return res.status(400).json({ error: 'API key label must be 1-100 characters' });
+    }
+
+    let validatedScopes = ['issues:read', 'issues:write', 'comments:write', 'mcp'];
+    if (Array.isArray(scopes) && scopes.length > 0) {
+      const filtered = scopes.map((s) => String(s).trim()).filter((s) => ALLOWED_API_KEY_SCOPES.has(s));
+      if (filtered.length !== scopes.length) {
+        return res.status(400).json({
+          error: 'Invalid API key scope. Allowed scopes: issues:read, issues:write, comments:write, mcp',
+        });
+      }
+      validatedScopes = [...new Set(filtered)];
     }
 
     const rawToken = `fgk_${crypto.randomBytes(24).toString('hex')}`;
@@ -501,9 +520,7 @@ router.post('/:agentId/api-keys', async (req, res) => {
       label: label.trim(),
       tokenHash,
       maskedPreview,
-      scopes: Array.isArray(scopes) && scopes.length > 0
-        ? scopes.map((s) => String(s))
-        : ['issues:read', 'issues:write', 'comments:write', 'mcp'],
+      scopes: validatedScopes,
       createdByUserId: req.user._id,
     });
 
@@ -535,7 +552,7 @@ router.post('/:agentId/api-keys', async (req, res) => {
   }
 });
 
-router.delete('/:agentId/api-keys/:keyId', async (req, res) => {
+router.delete('/:agentId/api-keys/:keyId', requireCompanyAdmin, async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.keyId)) {
       return res.status(400).json({ error: 'Invalid API key ID format' });
@@ -577,7 +594,7 @@ router.delete('/:agentId/api-keys/:keyId', async (req, res) => {
  * @desc    Remove an agent from the active workforce while preserving historical cost/run/audit records
  * @access  Private (Company Member)
  */
-router.delete('/:agentId', async (req, res) => {
+router.delete('/:agentId', requireCompanyAdmin, async (req, res) => {
   try {
     const agent = req.agent;
     if (agent.status === 'running') {

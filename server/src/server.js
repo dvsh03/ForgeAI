@@ -49,6 +49,10 @@ const shutdown = async (signal) => {
       await disconnectDB();
       process.exit(0);
     });
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+    setTimeout(() => process.exit(0), 5000).unref();
   } else {
     process.exit(0);
   }

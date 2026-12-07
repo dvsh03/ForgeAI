@@ -71,6 +71,8 @@ export default function App() {
 
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companiesLoading, setCompaniesLoading] = useState<boolean>(Boolean(currentUser));
+  const [companiesError, setCompaniesError] = useState('');
+  const [companiesReloadTick, setCompaniesReloadTick] = useState(0);
   const [activeCompanyId, setActiveCompanyId] = useState<string>(() => {
     return localStorage.getItem('activeCompanyId') || '';
   });
@@ -94,8 +96,10 @@ export default function App() {
       localStorage.removeItem('activeCompanyId');
       queryClient.clear();
       setCompanies([]);
+      setCompaniesError('');
       setActiveCompanyId('');
       setPendingApprovalsCount(0);
+      setInboxCount(0);
       setCurrentUser(null);
     };
     window.addEventListener('auth:logout', handleAuthLogout);
@@ -109,12 +113,14 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) {
       setCompanies([]);
+      setCompaniesError('');
       setCompaniesLoading(false);
       return;
     }
 
     let cancelled = false;
     setCompaniesLoading(true);
+    setCompaniesError('');
 
     apiGet<Company[] | { companies: Company[] }>('/api/companies')
       .then((res) => {
@@ -133,11 +139,9 @@ export default function App() {
           setActiveCompanyId('');
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setCompanies([]);
-        localStorage.removeItem('activeCompanyId');
-        setActiveCompanyId('');
+        setCompaniesError(err instanceof Error ? err.message : 'Unable to load workspaces.');
       })
       .finally(() => {
         if (!cancelled) setCompaniesLoading(false);
@@ -146,31 +150,40 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser]);
+  }, [currentUser, companiesReloadTick]);
 
   useEffect(() => {
     if (!currentUser || !activeCompanyId) {
       setPendingApprovalsCount(0);
+      setInboxCount(0);
       return;
     }
 
+    let cancelled = false;
     const fetchPending = () => {
       apiGet<{ approvals?: Array<{ status: string }> }>(
         `/api/companies/${activeCompanyId}/approvals`,
       )
         .then((res) => {
+          if (cancelled) return;
           const pending = (res.approvals || []).filter(
             (a) => a.status === 'pending',
           ).length;
           setPendingApprovalsCount(pending);
         })
-        .catch(() => setPendingApprovalsCount(0));
+        .catch(() => {
+          if (!cancelled) setPendingApprovalsCount(0);
+        });
 
       apiGet<{ summary?: { total?: number } }>(
         `/api/companies/${activeCompanyId}/inbox`,
       )
-        .then((res) => setInboxCount(res.summary?.total ?? 0))
-        .catch(() => setInboxCount(0));
+        .then((res) => {
+          if (!cancelled) setInboxCount(res.summary?.total ?? 0);
+        })
+        .catch(() => {
+          if (!cancelled) setInboxCount(0);
+        });
     };
 
     fetchPending();
@@ -179,8 +192,11 @@ export default function App() {
         fetchPending();
       }
     }, 15_000);
-    return () => clearInterval(interval);
-  }, [currentUser, activeCompanyId, route]);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [currentUser, activeCompanyId]);
 
   const navigate = (nextRoute: AppRoute) => {
     window.location.hash = `/${nextRoute}`;
@@ -190,8 +206,10 @@ export default function App() {
     localStorage.removeItem('activeCompanyId');
     queryClient.clear();
     setCompanies([]);
+    setCompaniesError('');
     setActiveCompanyId('');
     setPendingApprovalsCount(0);
+    setInboxCount(0);
     setCompaniesLoading(true);
     setCurrentUser(user);
   };
@@ -202,8 +220,10 @@ export default function App() {
     localStorage.removeItem('activeCompanyId');
     queryClient.clear();
     setCompanies([]);
+    setCompaniesError('');
     setActiveCompanyId('');
     setPendingApprovalsCount(0);
+    setInboxCount(0);
     setCurrentUser(null);
   };
 
@@ -249,13 +269,24 @@ export default function App() {
             <div className="flex h-full items-center justify-center bg-zinc-950 text-xs text-zinc-400">
               Loading your isolated workspaces…
             </div>
+          ) : companiesError && !activeCompanyId ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-950 p-6 text-center">
+              <p className="text-sm font-medium text-red-400">{companiesError}</p>
+              <button
+                type="button"
+                onClick={() => setCompaniesReloadTick((t) => t + 1)}
+                className="rounded-md bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+              >
+                Retry Loading Workspaces
+              </button>
+            </div>
           ) : !activeCompanyId ? (
             <WorkspaceOnboarding
               userName={currentUser.name}
               onWorkspaceCreated={(company) => handleCompanyCreated(company)}
             />
           ) : (
-            <>
+            <div key={activeCompanyId} className="h-full">
               {route === 'dashboard' && <Dashboard companyId={activeCompanyId} />}
               {route === 'inbox' && <InboxPage companyId={activeCompanyId} />}
               {route === 'org-chart' && <OrgChart companyId={activeCompanyId} />}
@@ -268,12 +299,13 @@ export default function App() {
               {route === 'settings' && (
                 <SettingsPage
                   companyId={activeCompanyId}
+                  onWorkspaceCreated={handleCompanyCreated}
                   onWorkspaceDeleted={handleCompanyDeleted}
                 />
               )}
               {route === 'audit' && <AuditLogPage companyId={activeCompanyId} />}
               {route === 'issues' && <IssuesBoard companyId={activeCompanyId} />}
-            </>
+            </div>
           )}
         </Layout>
       </ToastProvider>

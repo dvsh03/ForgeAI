@@ -174,19 +174,36 @@ function normalizeDeliverableForSave(del: Deliverable) {
   };
 }
 
+function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function getDeliverableDisplay(del: Deliverable) {
   const type = del.type || del.kind || 'url';
   const title =
     del.title || del.label || del.contentOrUrl || del.url || 'Attachment';
   const rawUrl = del.contentOrUrl || del.url || '';
-  const isCloudinary = rawUrl.includes('res.cloudinary.com');
+  let parsedHostname = '';
+  try {
+    parsedHostname = new URL(rawUrl.trim()).hostname.toLowerCase();
+  } catch {
+    parsedHostname = '';
+  }
+  const isCloudinary = parsedHostname === 'res.cloudinary.com';
   const isPdf = /\.pdf(\?.*)?$/i.test(rawUrl) || del.mimeType === 'application/pdf';
 
   // Safe direct download/view URL:
-  // Using fl_attachment forces Cloudinary to deliver the PDF directly without 401 delivery restriction
-  const safeOpenUrl = isCloudinary && isPdf && !rawUrl.includes('/fl_attachment')
-    ? rawUrl.replace('/upload/', '/upload/fl_attachment/')
-    : rawUrl;
+  const isHttp = isSafeHttpUrl(rawUrl);
+  const safeOpenUrl = !isHttp
+    ? ''
+    : isCloudinary && isPdf && !rawUrl.includes('/fl_attachment')
+      ? rawUrl.replace('/upload/', '/upload/fl_attachment/')
+      : rawUrl;
 
   // Cloudinary on-the-fly thumbnail transformation: render page 1 as PNG
   const pdfThumbnailUrl = isCloudinary && isPdf
@@ -194,20 +211,18 @@ function getDeliverableDisplay(del: Deliverable) {
     : null;
 
   // Google Docs viewer URL for inline PDF reading
-  const googleDocsViewerUrl = isPdf && /^https?:\/\//i.test(rawUrl)
+  const googleDocsViewerUrl = isPdf && isHttp
     ? `https://docs.google.com/viewer?url=${encodeURIComponent(rawUrl)}&embedded=true`
     : null;
 
+  const isSafeRasterDataUrl = /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawUrl.trim());
   const isImage =
-    /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(rawUrl) ||
-    rawUrl.startsWith('data:image/') ||
-    del.mimeType?.startsWith('image/');
+    isSafeRasterDataUrl ||
+    (isHttp && (/\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(rawUrl) || Boolean(del.mimeType?.startsWith('image/') && !del.mimeType.includes('svg'))));
   const isAudio =
-    /\.(mp3|wav|ogg|m4a)(\?.*)?$/i.test(rawUrl) ||
-    del.mimeType?.startsWith('audio/');
+    isHttp && (/\.(mp3|wav|ogg|m4a)(\?.*)?$/i.test(rawUrl) || Boolean(del.mimeType?.startsWith('audio/')));
   const isVideo =
-    /\.(mp4|webm|mov)(\?.*)?$/i.test(rawUrl) || del.mimeType?.startsWith('video/');
-  const isHttp = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+    isHttp && (/\.(mp4|webm|mov)(\?.*)?$/i.test(rawUrl) || Boolean(del.mimeType?.startsWith('video/')));
 
   return {
     type,
@@ -217,6 +232,7 @@ function getDeliverableDisplay(del: Deliverable) {
     pdfThumbnailUrl,
     googleDocsViewerUrl,
     isImage,
+    isSafeRasterDataUrl,
     isPdf,
     isAudio,
     isVideo,
@@ -283,13 +299,20 @@ export default function IssueDrawer({
       setShowRejectBox(false);
       setRejectFeedback('');
       setDeliverableMode('none');
+      setConfirmDelete(false);
+      setPreviewHtmlIdx(null);
+      setRawMarkdownIdx(null);
+      setNewCritText('');
+      setCommentText('');
+      setMentionQuery(null);
+      setMentionIndex(-1);
     }
   }, [issue]);
 
   // ── Queries ───────────────────────────────────────────────
 
   const issueQuery = useQuery({
-    queryKey: ['issue', issue?._id],
+    queryKey: ['issue', issue?._id, companyId],
     queryFn: () => apiGet<Issue>(`/api/issues/${issue!._id}`),
     initialData: issue ?? undefined,
     enabled: !!issue?._id,
@@ -299,7 +322,7 @@ export default function IssueDrawer({
   const currentIssue = issueQuery.data ?? issue;
 
   const commentsQuery = useQuery({
-    queryKey: ['comments', issue?._id],
+    queryKey: ['comments', issue?._id, companyId],
     queryFn: () =>
       apiGet<IssueComment[]>(`/api/issues/${issue!._id}/comments`),
     enabled: !!issue?._id,
@@ -356,12 +379,15 @@ export default function IssueDrawer({
 
   // Atomic Checkout Lock (POST /api/issues/:id/checkout)
   const checkoutMutation = useMutation({
-    mutationFn: () =>
-      apiPost<{ message: string; issue: Issue }>(
-        `/api/issues/${currentIssue!._id}/checkout`,
-      ),
-    onSuccess: (data) => {
-      queryClient.setQueryData(['issue', currentIssue!._id], data.issue);
+    mutationFn: async () => {
+      const targetId = currentIssue!._id;
+      const res = await apiPost<{ message: string; issue: Issue }>(
+        `/api/issues/${targetId}/checkout`,
+      );
+      return { res, targetId };
+    },
+    onSuccess: ({ res, targetId }) => {
+      queryClient.setQueryData(['issue', targetId, companyId], res.issue);
       queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
       toast.success(
         'Atomic Lock Acquired',
@@ -380,16 +406,19 @@ export default function IssueDrawer({
 
   // QA Review (POST /api/issues/:id/qa-review)
   const qaReviewMutation = useMutation({
-    mutationFn: (payload: QaReviewRequest) =>
-      apiPost<{ issue: Issue; message: string }>(
-        `/api/issues/${currentIssue!._id}/qa-review`,
+    mutationFn: async (payload: QaReviewRequest) => {
+      const targetId = currentIssue!._id;
+      const res = await apiPost<{ issue: Issue; message: string }>(
+        `/api/issues/${targetId}/qa-review`,
         payload,
-      ),
-    onSuccess: (data, vars) => {
-      queryClient.setQueryData(['issue', currentIssue!._id], data.issue);
+      );
+      return { res, targetId };
+    },
+    onSuccess: ({ res, targetId }, vars) => {
+      queryClient.setQueryData(['issue', targetId, companyId], res.issue);
       queryClient.invalidateQueries({ queryKey: ['issues', companyId] });
       queryClient.invalidateQueries({
-        queryKey: ['comments', currentIssue!._id],
+        queryKey: ['comments', targetId, companyId],
       });
       setShowRejectBox(false);
       setRejectFeedback('');
@@ -412,7 +441,8 @@ export default function IssueDrawer({
 
   // Post Comment (POST /api/issues/:id/comments)
   const commentMutation = useMutation({
-    mutationFn: (bodyText: string) => {
+    mutationFn: async (bodyText: string) => {
+      const targetId = currentIssue!._id;
       let userName = 'Board Operator';
       try {
         const raw = localStorage.getItem('user');
@@ -420,18 +450,19 @@ export default function IssueDrawer({
       } catch {
         // ignore
       }
-      return apiPost<IssueComment>(`/api/issues/${currentIssue!._id}/comments`, {
+      const comment = await apiPost<IssueComment>(`/api/issues/${targetId}/comments`, {
         body: bodyText,
         content: bodyText,
         authorType: 'user',
         authorName: userName,
         authorId: 'user_board',
       });
+      return { comment, targetId };
     },
-    onSuccess: (newComment) => {
+    onSuccess: ({ comment, targetId }) => {
       queryClient.setQueryData<IssueComment[]>(
-        ['comments', currentIssue!._id],
-        (old) => [...(old ?? []), newComment],
+        ['comments', targetId, companyId],
+        (old) => [...(old ?? []), comment],
       );
       setCommentText('');
       setMentionQuery(null);
@@ -561,6 +592,10 @@ export default function IssueDrawer({
   const handleAddDeliverableLink = (e: FormEvent) => {
     e.preventDefault();
     if (!linkUrl.trim() || !currentIssue) return;
+    if (!isSafeHttpUrl(linkUrl)) {
+      toast.error('Invalid URL', 'Only http:// and https:// links are allowed.');
+      return;
+    }
     const nextDeliverables = [
       ...(currentIssue.deliverables || []).map(normalizeDeliverableForSave),
       {
@@ -624,11 +659,13 @@ export default function IssueDrawer({
       let secureUrl = '';
 
       if (signData.mock) {
-        // Graceful fallback when live Cloudinary env vars are not configured yet
-        if (file.type.startsWith('image/') && file.size <= 512 * 1024) {
-          secureUrl = await new Promise<string>((resolve) => {
+        // Graceful fallback when live Cloudinary env vars are not configured yet (raster images only; block SVG data URIs)
+        const safeRasterTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+        if (safeRasterTypes.has(file.type.toLowerCase()) && file.size <= 512 * 1024) {
+          secureUrl = await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('Failed to read image file'));
             reader.readAsDataURL(file);
           });
         } else {
@@ -789,10 +826,10 @@ export default function IssueDrawer({
             {/* Priority Pill */}
             <span
               className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                PRIORITY_CONFIG[currentIssue?.priority ?? 'medium'].badge
+                (PRIORITY_CONFIG[currentIssue?.priority ?? 'medium'] ?? PRIORITY_CONFIG.medium).badge
               }`}
             >
-              {PRIORITY_CONFIG[currentIssue?.priority ?? 'medium'].label}
+              {(PRIORITY_CONFIG[currentIssue?.priority ?? 'medium'] ?? PRIORITY_CONFIG.medium).label}
             </span>
           </div>
 
@@ -1524,7 +1561,7 @@ export default function IssueDrawer({
                       </div>
 
                       {/* Rich Media / Markdown / PDF Previews */}
-                      {info.isImage && info.isHttp && (
+                      {info.isImage && (info.isHttp ? (
                         <a
                           href={info.safeOpenUrl}
                           target="_blank"
@@ -1537,7 +1574,15 @@ export default function IssueDrawer({
                             className="max-h-40 w-full object-cover"
                           />
                         </a>
-                      )}
+                      ) : info.isSafeRasterDataUrl ? (
+                        <div className="block overflow-hidden rounded border border-zinc-800">
+                          <img
+                            src={info.url}
+                            alt={info.title}
+                            className="max-h-40 w-full object-cover"
+                          />
+                        </div>
+                      ) : null)}
 
                       {/* PDF Preview & Safe Delivery Handling */}
                       {info.isPdf && info.isHttp && (
@@ -1603,12 +1648,13 @@ export default function IssueDrawer({
                         />
                       )}
 
-                      {info.type === 'markdown' && !info.isHttp && (() => {
+                      {info.type === 'markdown' && (() => {
+                        const trimmedContent = info.url.trim();
                         const htmlFenceMatch = info.url.match(/```html\s*([\s\S]*?)```/i);
                         const extractedHtml = htmlFenceMatch
                           ? htmlFenceMatch[1].trim()
-                          : /<!doctype html|<html/i.test(info.url)
-                            ? info.url
+                          : /^(?:<!doctype\s+html|<html[\s>])/i.test(trimmedContent)
+                            ? trimmedContent
                             : '';
                         const showPreview = previewHtmlIdx === idx && Boolean(extractedHtml);
                         const showRawMarkdown = rawMarkdownIdx === idx;

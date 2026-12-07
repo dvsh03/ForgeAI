@@ -125,14 +125,17 @@ export default function GoalsPage({ companyId }: { companyId: string }) {
     (g) => !g.parentGoalId || !goals.some((p) => p._id === g.parentGoalId),
   );
 
-  const renderGoalCard = (goal: Goal, depth = 0) => {
+  const renderGoalCard = (goal: Goal, depth = 0, visited = new Set<string>()) => {
+    if (visited.has(goal._id)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(goal._id);
     const linkedIssues = issues.filter((i) => i.goalId === goal._id);
     const doneIssues = linkedIssues.filter((i) => i.status === 'done').length;
     const pct = linkedIssues.length
       ? Math.round((doneIssues / linkedIssues.length) * 100)
       : 0;
     const linkedProjects = projects.filter((p) => p.goalId === goal._id);
-    const children = goals.filter((g) => g.parentGoalId === goal._id);
+    const children = goals.filter((g) => g.parentGoalId === goal._id && !nextVisited.has(g._id));
 
     return (
       <div key={goal._id} className={depth > 0 ? 'ml-6 border-l border-zinc-800 pl-4' : ''}>
@@ -207,7 +210,7 @@ export default function GoalsPage({ companyId }: { companyId: string }) {
 
         {children.length > 0 && (
           <div className="mt-3 space-y-3">
-            {children.map((child) => renderGoalCard(child, depth + 1))}
+            {children.map((child) => renderGoalCard(child, depth + 1, nextVisited))}
           </div>
         )}
       </div>

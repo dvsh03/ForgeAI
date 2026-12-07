@@ -6,10 +6,9 @@ const CRON_SCHEDULER_INTERVAL_MS = 30 * 1000;
 
 let cronTimer = null;
 
-function parseFieldValue(token, min, max, isDayOfWeek = false) {
+function parseFieldValue(token, min, max) {
   const num = Number(token);
   if (!Number.isInteger(num)) return null;
-  if (isDayOfWeek && num === 7) return 0;
   if (num < min || num > max) return null;
   return num;
 }
@@ -33,13 +32,13 @@ function isValidCronSegment(segment, min, max, isDayOfWeek = false) {
     if (rangePart.includes('-')) {
       const bounds = rangePart.split('-');
       if (bounds.length !== 2) return false;
-      const start = parseFieldValue(bounds[0], min, max, isDayOfWeek);
-      const end = parseFieldValue(bounds[1], min, max, isDayOfWeek);
+      const start = parseFieldValue(bounds[0], min, max);
+      const end = parseFieldValue(bounds[1], min, max);
       if (start === null || end === null || start > end) return false;
       continue;
     }
 
-    if (parseFieldValue(rangePart, min, max, isDayOfWeek) === null) {
+    if (parseFieldValue(rangePart, min, max) === null) {
       return false;
     }
   }
@@ -68,29 +67,35 @@ function isValidCronExpression(expr) {
 }
 
 function matchesCronField(field, value, min, max, isDayOfWeek = false) {
-  const parts = field.split(',');
-  for (const part of parts) {
-    const [rangePart, stepRaw] = part.split('/');
-    const step = stepRaw !== undefined ? Number(stepRaw) : 1;
+  const checkMatches = (targetVal) => {
+    const parts = field.split(',');
+    for (const part of parts) {
+      const [rangePart, stepRaw] = part.split('/');
+      const step = stepRaw !== undefined ? Number(stepRaw) : 1;
 
-    if (rangePart === '*') {
-      if ((value - min) % step === 0) return true;
-      continue;
-    }
-
-    if (rangePart.includes('-')) {
-      const [startRaw, endRaw] = rangePart.split('-');
-      const start = parseFieldValue(startRaw, min, max, isDayOfWeek);
-      const end = parseFieldValue(endRaw, min, max, isDayOfWeek);
-      if (start !== null && end !== null && value >= start && value <= end) {
-        if ((value - start) % step === 0) return true;
+      if (rangePart === '*') {
+        if ((targetVal - min) % step === 0) return true;
+        continue;
       }
-      continue;
-    }
 
-    const exact = parseFieldValue(rangePart, min, max, isDayOfWeek);
-    if (exact !== null && value === exact) return true;
-  }
+      if (rangePart.includes('-')) {
+        const [startRaw, endRaw] = rangePart.split('-');
+        const start = parseFieldValue(startRaw, min, max);
+        const end = parseFieldValue(endRaw, min, max);
+        if (start !== null && end !== null && targetVal >= start && targetVal <= end) {
+          if ((targetVal - start) % step === 0) return true;
+        }
+        continue;
+      }
+
+      const exact = parseFieldValue(rangePart, min, max);
+      if (exact !== null && targetVal === exact) return true;
+    }
+    return false;
+  };
+
+  if (checkMatches(value)) return true;
+  if (isDayOfWeek && value === 0 && checkMatches(7)) return true;
   return false;
 }
 
@@ -190,16 +195,20 @@ async function evaluateScheduledHeartbeats(now = new Date()) {
     );
     if (!claimed) continue;
 
-    await enqueueWakeup({
-      companyId: claimed.companyId,
-      agentId: claimed._id,
-      triggerType: 'cron',
-      payload: {
-        scheduledCron: claimed.heartbeatCron,
-        scheduledMinute: minuteStart.toISOString(),
-      },
-    });
-    enqueuedCount += 1;
+    try {
+      await enqueueWakeup({
+        companyId: claimed.companyId,
+        agentId: claimed._id,
+        triggerType: 'cron',
+        payload: {
+          scheduledCron: claimed.heartbeatCron,
+          scheduledMinute: minuteStart.toISOString(),
+        },
+      });
+      enqueuedCount += 1;
+    } catch (wakeErr) {
+      console.warn(`[CronScheduler] Agent ${claimed._id} wakeup enqueue failed: ${wakeErr.message}`);
+    }
   }
 
   const routines = await Routine.find({ enabled: true });

@@ -41,14 +41,22 @@ async function callGroq({
     max_tokens: 1500
   };
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`
-    },
-    body: JSON.stringify(body)
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
+  let response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (response.status === 429 || response.status === 503) {
     const errText = await response.text();
@@ -62,22 +70,23 @@ async function callGroq({
 
   const data = await response.json();
   const choice = data.choices && data.choices[0];
-  const message = choice ? choice.message : {};
+  const message = choice?.message || {};
 
   // Extract structured tool calls
   const parsedToolCalls = [];
   if (message.tool_calls && Array.isArray(message.tool_calls)) {
     for (const tc of message.tool_calls) {
+      if (!tc?.function?.name) continue;
       let args = {};
       try {
         args = typeof tc.function.arguments === 'string'
-          ? JSON.parse(tc.function.arguments)
-          : tc.function.arguments;
+          ? JSON.parse(tc.function.arguments || '{}')
+          : tc.function.arguments || {};
       } catch (parseErr) {
         console.warn(`[GroqAdapter] Failed to parse tool arguments for ${tc.function.name}:`, tc.function.arguments);
       }
       parsedToolCalls.push({
-        id: tc.id,
+        id: tc.id || `call_${Date.now()}`,
         name: tc.function.name,
         arguments: args
       });
@@ -85,9 +94,9 @@ async function callGroq({
   }
 
   const usage = {
-    inputTokens: data.usage ? data.usage.prompt_tokens : 0,
-    outputTokens: data.usage ? data.usage.completion_tokens : 0,
-    totalTokens: data.usage ? data.usage.total_tokens : 0
+    inputTokens: Number(data.usage?.prompt_tokens ?? 0) || 0,
+    outputTokens: Number(data.usage?.completion_tokens ?? 0) || 0,
+    totalTokens: Number(data.usage?.total_tokens ?? 0) || 0
   };
 
   return {

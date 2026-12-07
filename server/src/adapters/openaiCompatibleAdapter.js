@@ -12,7 +12,8 @@ class ProviderRateLimitError extends Error {
 function isLocalEndpoint(baseUrl) {
   try {
     const parsed = new URL(baseUrl);
-    return ['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(parsed.hostname.toLowerCase());
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return ['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(host);
   } catch {
     return false;
   }
@@ -104,7 +105,7 @@ async function callOpenAICompatible({
 
   const data = await response.json();
   const choice = data.choices && data.choices[0];
-  const message = choice ? choice.message : {};
+  const message = choice?.message || {};
 
   const parsedToolCalls = [];
   if (message.tool_calls && Array.isArray(message.tool_calls)) {

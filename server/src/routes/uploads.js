@@ -17,8 +17,14 @@ router.post('/sign', async (req, res) => {
     const apiKey = process.env.CLOUDINARY_API_KEY;
     const apiSecret = process.env.CLOUDINARY_API_SECRET;
 
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const timestamp = Math.round(new Date().getTime() / 1000);
-    const folder = req.body.folder || 'forgeai_deliverables';
+    const rawFolder = body.folder === undefined ? 'forgeai_deliverables' : String(body.folder).trim();
+
+    if (!rawFolder || rawFolder.includes('..') || !/^[a-zA-Z0-9_/-]{1,120}$/.test(rawFolder)) {
+      return res.status(400).json({ error: 'Invalid upload folder format' });
+    }
+    const folder = rawFolder;
 
     if (!cloudName || !apiKey || !apiSecret) {
       // In development / demo mode without live Cloudinary keys configured yet,

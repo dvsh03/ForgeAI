@@ -67,11 +67,16 @@ async function callGemini({
     throw new Error('Gemini API Key is missing. Please configure it in Vault or environment.');
   }
 
-  const normalizedModel = model === 'gemini-2.5-flash'
-    ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite')
-    : model;
+  const normalizedModel = String(
+    model === 'gemini-2.5-flash'
+      ? (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite')
+      : model
+  ).trim();
+  if (!/^[a-zA-Z0-9._:-]+$/.test(normalizedModel)) {
+    throw new Error('Invalid Gemini model identifier format');
+  }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizedModel)}:generateContent`;
 
   const { contents, systemInstruction } = convertToGeminiContents(messages);
 
@@ -100,19 +105,27 @@ async function callGemini({
 
   while (attempts < maxAttempts) {
     attempts++;
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify(requestBody)
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
 
     if (response.status === 400 && requestBody.generationConfig.thinkingConfig) {
       const errPreview = await response.clone().text();
       if (/thinkingConfig|thinkingBudget/i.test(errPreview)) {
         delete requestBody.generationConfig.thinkingConfig;
+        if (attempts >= maxAttempts) attempts = maxAttempts - 1;
         continue;
       }
     }

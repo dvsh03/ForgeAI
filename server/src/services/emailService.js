@@ -134,16 +134,25 @@ async function sendEmail({ to, subject, text, html, webhookPayload = {} }) {
   };
 }
 
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildHtmlTemplate({ heading, greeting, bodyLine, code, footerNote }) {
   return `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #09090b; color: #f4f4f5; padding: 32px; border-radius: 12px; max-width: 520px; margin: 0 auto;">
-      <h2 style="margin: 0 0 12px; color: #a78bfa; font-size: 20px;">${heading}</h2>
-      <p style="margin: 0 0 16px; color: #d4d4d8; font-size: 14px; line-height: 1.5;">${greeting}</p>
-      <p style="margin: 0 0 20px; color: #d4d4d8; font-size: 14px; line-height: 1.5;">${bodyLine}</p>
+      <h2 style="margin: 0 0 12px; color: #a78bfa; font-size: 20px;">${escapeHtml(heading)}</h2>
+      <p style="margin: 0 0 16px; color: #d4d4d8; font-size: 14px; line-height: 1.5;">${escapeHtml(greeting)}</p>
+      <p style="margin: 0 0 20px; color: #d4d4d8; font-size: 14px; line-height: 1.5;">${escapeHtml(bodyLine)}</p>
       <div style="background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; padding: 16px; text-align: center; margin-bottom: 20px;">
-        <span style="font-family: monospace; font-size: 24px; font-weight: 700; letter-spacing: 4px; color: #f4f4f5;">${code}</span>
+        <span style="font-family: monospace; font-size: 24px; font-weight: 700; letter-spacing: 4px; color: #f4f4f5;">${escapeHtml(code)}</span>
       </div>
-      <p style="margin: 0; color: #71717a; font-size: 12px; line-height: 1.5;">${footerNote}</p>
+      <p style="margin: 0; color: #71717a; font-size: 12px; line-height: 1.5;">${escapeHtml(footerNote)}</p>
     </div>
   `.trim();
 }

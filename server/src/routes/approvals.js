@@ -4,7 +4,7 @@ const Approval = require('../models/Approval');
 const Agent = require('../models/Agent');
 const Company = require('../models/Company');
 const Goal = require('../models/Goal');
-const { authenticateJWT, requireCompanyMember } = require('../middleware/auth');
+const { authenticateJWT, requireCompanyMember, requireCompanyAdmin } = require('../middleware/auth');
 const { recordActivity } = require('../middleware/auditLog');
 const { enqueueWakeup } = require('../services/wakeupQueue');
 
@@ -29,9 +29,9 @@ const loadApproval = async (req, res, next) => {
 router.use(authenticateJWT);
 router.use('/:approvalId', loadApproval, requireCompanyMember);
 
-router.post('/:approvalId/decide', async (req, res) => {
+router.post('/:approvalId/decide', requireCompanyAdmin, async (req, res) => {
   try {
-    const { decision, decisionNote = '' } = req.body;
+    const { decision, decisionNote = '' } = req.body || {};
     if (!['approved', 'rejected'].includes(decision)) {
       return res.status(400).json({ error: 'Decision must be approved or rejected' });
     }
@@ -42,23 +42,84 @@ router.post('/:approvalId/decide', async (req, res) => {
       return res.status(409).json({ error: 'This approval has already been decided' });
     }
 
-    let result = null;
+    const cleanNote = decisionNote.trim();
+    const payload = req.approval.payload || {};
+    let validatedManagerId = null;
+    let validatedTargetDate = null;
+    let budgetTargetAgent = null;
+    let budgetTargetCompany = null;
+    let validatedNewBudget = null;
+
     if (decision === 'approved' && req.approval.type === 'hire_agent') {
-      const payload = req.approval.payload || {};
       if (typeof payload.name !== 'string' || !payload.name.trim() || typeof payload.role !== 'string' || !payload.role.trim()) {
         return res.status(400).json({ error: 'Hire approval must include an agent name and role' });
       }
-      const managerId = payload.reportsTo || req.approval.agentId;
-      if (managerId) {
-        const manager = await Agent.findOne({ _id: managerId, companyId: req.approval.companyId });
+      validatedManagerId = payload.reportsTo || req.approval.agentId || null;
+      if (validatedManagerId) {
+        const manager = await Agent.findOne({ _id: validatedManagerId, companyId: req.approval.companyId });
         if (!manager) return res.status(400).json({ error: 'Hire approval references an invalid manager agent' });
       }
+    }
+
+    if (decision === 'approved' && req.approval.type === 'budget_override') {
+      validatedNewBudget = payload.budgetMonthlyCents ?? payload.newBudgetMonthlyCents;
+      if (!Number.isFinite(validatedNewBudget) || validatedNewBudget < 0) {
+        return res.status(400).json({ error: 'Budget approval must include a non-negative budgetMonthlyCents value' });
+      }
+      if (payload.agentId) {
+        budgetTargetAgent = await Agent.findOne({ _id: payload.agentId, companyId: req.approval.companyId });
+        if (!budgetTargetAgent) return res.status(400).json({ error: 'Budget approval references an invalid agent' });
+        if (validatedNewBudget * 10000 <= budgetTargetAgent.spentMonthlyMicrocents) {
+          return res.status(400).json({ error: "Approved budget must exceed the agent's current monthly spend" });
+        }
+      } else {
+        budgetTargetCompany = await Company.findById(req.approval.companyId);
+        if (!budgetTargetCompany) return res.status(404).json({ error: 'Company not found' });
+        if (validatedNewBudget * 10000 <= budgetTargetCompany.spentMonthlyMicrocents) {
+          return res.status(400).json({ error: "Approved budget must exceed the company's current monthly spend" });
+        }
+      }
+    }
+
+    if (decision === 'approved' && req.approval.type === 'strategy_plan') {
+      const title = payload.objective || payload.title;
+      if (typeof title !== 'string' || !title.trim()) {
+        return res.status(400).json({ error: 'Strategy approval must include an objective or title' });
+      }
+      if (payload.targetDate) {
+        validatedTargetDate = new Date(payload.targetDate);
+        if (Number.isNaN(validatedTargetDate.getTime())) {
+          return res.status(400).json({ error: 'Strategy target date is invalid' });
+        }
+      }
+    }
+
+    // Atomically claim the pending approval before running side effects (prevents TOCTOU races)
+    const claimedApproval = await Approval.findOneAndUpdate(
+      { _id: req.approval._id, status: 'pending' },
+      {
+        $set: {
+          status: decision,
+          decisionNote: cleanNote,
+          decidedByUserId: req.user._id,
+          decidedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+    if (!claimedApproval) {
+      return res.status(409).json({ error: 'This approval has already been decided' });
+    }
+    req.approval = claimedApproval;
+
+    let result = null;
+    if (decision === 'approved' && req.approval.type === 'hire_agent') {
       result = await Agent.create({
         companyId: req.approval.companyId,
         name: payload.name.trim(),
         title: typeof payload.title === 'string' ? payload.title.trim() : '',
         role: payload.role.trim(),
-        reportsTo: managerId || null,
+        reportsTo: validatedManagerId,
         adapter: ['groq_llm', 'gemini_llm', 'openai_compatible', 'anthropic_llm', 'http_webhook'].includes(payload.adapterType) ? payload.adapterType : 'groq_llm',
         model: typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : 'llama-3.3-70b-versatile',
         baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '',
@@ -72,60 +133,28 @@ router.post('/:approvalId/decide', async (req, res) => {
     }
 
     if (decision === 'approved' && req.approval.type === 'budget_override') {
-      const payload = req.approval.payload || {};
-      const newBudget = payload.budgetMonthlyCents ?? payload.newBudgetMonthlyCents;
-      if (!Number.isFinite(newBudget) || newBudget < 0) {
-        return res.status(400).json({ error: 'Budget approval must include a non-negative budgetMonthlyCents value' });
-      }
-      if (payload.agentId) {
-        const agent = await Agent.findOne({ _id: payload.agentId, companyId: req.approval.companyId });
-        if (!agent) return res.status(400).json({ error: 'Budget approval references an invalid agent' });
-        if (newBudget * 10000 <= agent.spentMonthlyMicrocents) {
-          return res.status(400).json({ error: "Approved budget must exceed the agent's current monthly spend" });
+      if (budgetTargetAgent) {
+        budgetTargetAgent.budgetMonthlyCents = validatedNewBudget;
+        if (budgetTargetAgent.status === 'budget_stopped' && budgetTargetAgent.spentMonthlyMicrocents < validatedNewBudget * 10000) {
+          budgetTargetAgent.status = 'idle';
         }
-        agent.budgetMonthlyCents = newBudget;
-        if (agent.status === 'budget_stopped' && agent.spentMonthlyMicrocents < newBudget * 10000) {
-          agent.status = 'idle';
-        }
-        await agent.save();
-      } else {
-        const company = await Company.findById(req.approval.companyId);
-        if (!company) return res.status(404).json({ error: 'Company not found' });
-        if (newBudget * 10000 <= company.spentMonthlyMicrocents) {
-          return res.status(400).json({ error: "Approved budget must exceed the company's current monthly spend" });
-        }
-        company.budgetMonthlyCents = newBudget;
-        await company.save();
+        await budgetTargetAgent.save();
+      } else if (budgetTargetCompany) {
+        budgetTargetCompany.budgetMonthlyCents = validatedNewBudget;
+        await budgetTargetCompany.save();
       }
     }
 
     if (decision === 'approved' && req.approval.type === 'strategy_plan') {
-      const payload = req.approval.payload || {};
       const title = payload.objective || payload.title;
-      if (typeof title !== 'string' || !title.trim()) {
-        return res.status(400).json({ error: 'Strategy approval must include an objective or title' });
-      }
-      let targetDate = null;
-      if (payload.targetDate) {
-        targetDate = new Date(payload.targetDate);
-        if (Number.isNaN(targetDate.getTime())) {
-          return res.status(400).json({ error: 'Strategy target date is invalid' });
-        }
-      }
       result = await Goal.create({
         companyId: req.approval.companyId,
         title: title.trim().slice(0, 200),
         description: typeof payload.description === 'string' ? payload.description.slice(0, 2000) : '',
-        targetDate,
+        targetDate: validatedTargetDate,
         createdByUserId: req.user._id,
       });
     }
-
-    req.approval.status = decision;
-    req.approval.decisionNote = decisionNote.trim();
-    req.approval.decidedByUserId = req.user._id;
-    req.approval.decidedAt = new Date();
-    await req.approval.save();
 
     if (req.approval.agentId) {
       try {

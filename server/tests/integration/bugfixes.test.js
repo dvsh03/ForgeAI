@@ -8,7 +8,11 @@ const {
   Issue,
   HeartbeatRun,
   WakeupQueue,
+  ActivityLog,
 } = require('../../src/models');
+const { validateExternalUrl } = require('../../src/utils/ssrfGuard');
+const { escapeCSV } = require('../../src/utils/csvExport');
+const { validateBlockedByDAG } = require('../../src/services/issueDependencyService');
 const {
   enqueueWakeup,
   canAgentExecute,
@@ -293,5 +297,60 @@ describe('Backend Bugfix Regression Suite', () => {
 
     const refreshedDep = await Issue.findById(dependent._id);
     expect(refreshedDep.blockedBy).toHaveLength(0);
+  });
+
+  test('security regressions: secret audit redaction, custom model host exfil guard, IPv6 SSRF, CSV injection, upload folder injection, and diamond DAG', async () => {
+    const secretVal = 'gsk_super_secret_audit_test_99999';
+    const secRes = await request(app)
+      .post(`/api/companies/${companyAId}/secrets`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ key: 'GROQ_API_KEY', value: secretVal });
+    expect(secRes.status).toBe(201);
+
+    // Wait briefly for res.on('finish') audit log write
+    await new Promise((r) => setTimeout(r, 150));
+    const logs = await ActivityLog.find({ companyId: companyAId }).lean();
+    expect(JSON.stringify(logs)).not.toContain(secretVal);
+
+    // Custom untrusted baseUrl on /secrets/models must never receive Vault key header
+    let capturedHeaders = null;
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_url, opts) => {
+      capturedHeaders = opts?.headers || {};
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    });
+    const modRes = await request(app)
+      .get(`/api/companies/${companyAId}/secrets/models?adapterType=openai_compatible&secretKeyName=GROQ_API_KEY&baseUrl=https://evil.example.com/v1`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(modRes.status).toBe(200);
+    if (capturedHeaders) {
+      expect(JSON.stringify(capturedHeaders)).not.toContain(secretVal);
+    }
+    fetchSpy.mockRestore();
+
+    // IPv4-mapped IPv6 & link-local IPv6 SSRF guards
+    await expect(validateExternalUrl('http://[::ffff:127.0.0.1]/')).rejects.toThrow(/Blocked/i);
+    await expect(validateExternalUrl('http://[::ffff:169.254.169.254]/latest/meta-data/')).rejects.toThrow(/Blocked/i);
+    await expect(validateExternalUrl('http://[fe9f::1]/')).rejects.toThrow(/Blocked/i);
+
+    // CSV formula injection neutralization
+    expect(escapeCSV('=cmd|"/C calc"!A0')).toBe('"\'=cmd|""/C calc""!A0"');
+    expect(escapeCSV('@SUM(1+1)')).toBe('"\'@SUM(1+1)"');
+
+    // Upload folder parameter injection rejection
+    const badUpload = await request(app)
+      .post('/api/uploads/sign')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ folder: 'bad&overwrite=true' });
+    expect(badUpload.status).toBe(400);
+
+    // Diamond DAG dependency allowed cleanly (A -> [B, C], both B & C -> D)
+    const d = await Issue.create({ companyId: companyAId, issueNumber: 201, issueKey: 'FIX-201', title: 'Root D' });
+    const b = await Issue.create({ companyId: companyAId, issueNumber: 202, issueKey: 'FIX-202', title: 'Branch B', blockedBy: [d._id] });
+    const c = await Issue.create({ companyId: companyAId, issueNumber: 203, issueKey: 'FIX-203', title: 'Branch C', blockedBy: [d._id] });
+    const a = await Issue.create({ companyId: companyAId, issueNumber: 204, issueKey: 'FIX-204', title: 'Leaf A' });
+
+    const diamond = await validateBlockedByDAG({ companyId: companyAId, issueId: a._id, blockedBy: [b._id, c._id] });
+    expect(diamond.valid).toBe(true);
+    expect(diamond.ids).toHaveLength(2);
   });
 });

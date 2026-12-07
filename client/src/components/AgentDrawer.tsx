@@ -97,6 +97,7 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
       setHeartbeatCron(updated.adapterConfig.heartbeatCron || '0 * * * *');
       setAutoHeartbeatEnabled(Boolean(updated.adapterConfig.autoHeartbeatEnabled));
       setSelectedToolIds(updated.customToolIds || []);
+      setSelectedSkillIds(updated.skillIds || []);
       setEnableBuiltinWebTools(updated.enableBuiltinWebTools !== false);
       setAdapterDirty(false);
       onUpdated(updated);
@@ -442,7 +443,11 @@ export default function AgentDrawer({ agent, onClose, onUpdated, onRequestDelete
                     <code className="break-all font-mono text-[11px] text-emerald-200">{revealedToken}</code>
                     <button
                       type="button"
-                      onClick={() => void navigator.clipboard.writeText(revealedToken)}
+                      onClick={() => {
+                        if (navigator.clipboard?.writeText) {
+                          navigator.clipboard.writeText(revealedToken).catch(() => {});
+                        }
+                      }}
                       className="shrink-0 rounded border border-emerald-700 p-1 text-emerald-300 hover:bg-emerald-900/50"
                       title="Copy token"
                     >

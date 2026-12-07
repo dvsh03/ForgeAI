@@ -63,14 +63,15 @@ async function validateBlockedByDAG({ companyId, issueId = null, blockedBy = [] 
   // BFS along upstream blockedBy chains to detect cycles back to issueId
   if (issueId) {
     const targetId = String(issueId);
-    const visited = new Set([targetId]);
+    const visited = new Set();
     const queue = blockerDocs.map((doc) => doc._id.toString());
 
     while (queue.length > 0) {
       const currentId = queue.shift();
-      if (visited.has(currentId)) {
+      if (currentId === targetId) {
         return { valid: false, error: 'Circular issue dependency is not allowed' };
       }
+      if (visited.has(currentId)) continue;
       visited.add(currentId);
 
       const doc = await Issue.findOne({ _id: currentId, companyId })
